@@ -316,6 +316,131 @@ class ProxyTester:
         print(Colors.ok("Rate limiting successfully throttled traffic with HTTP 429."))
         return True
 
+    def inspect_proxy_headers(self, country: str = "AR") -> tuple[bool, list[str]]:
+        """Inspects and compares Client -> Nginx -> Upstream headers across both services."""
+        print(Colors.header("Live Reverse Proxy Header Inspector"))
+        req_headers = {"X-Country-Code": country.upper()}
+        chat_res = self.client.get("/api/chat/users", headers=req_headers, timeout=5)
+        ai_res = self.client.get("/api/ai/info", headers=req_headers, timeout=5)
+
+        if chat_res is None or ai_res is None:
+            msg = "Unable to reach Reverse Proxy or upstream services."
+            print(Colors.err(msg))
+            return False, [msg]
+
+        if chat_res.status_code != 200 or ai_res.status_code != 200:
+            msg = f"Unexpected status codes (chat={chat_res.status_code}, ai={ai_res.status_code})."
+            print(Colors.err(msg))
+            return False, [msg]
+
+        gw_headers = chat_res.headers
+        chat_meta = self.client.safe_json(chat_res).get("proxy_metadata", {})
+        ai_meta = self.client.safe_json(ai_res).get("proxy_metadata", {})
+
+        lines = [
+            f"[1] Client ➔ Nginx Gateway ({self.config.https_url})",
+            f"    Sent Header         : X-Country-Code: {country.upper()}",
+            f"    Server Masking      : Server: {gw_headers.get('Server', 'unknown')}",
+            f"    X-Frame-Options     : {gw_headers.get('X-Frame-Options', 'missing')}",
+            f"    X-Content-Type-Opt  : {gw_headers.get('X-Content-Type-Options', 'missing')}",
+            f"    X-XSS-Protection    : {gw_headers.get('X-XSS-Protection', 'missing')}",
+            f"    Referrer-Policy     : {gw_headers.get('Referrer-Policy', 'missing')}",
+            "",
+            "[2] Nginx ➔ chat-service:8000 (/api/chat/users)",
+            f"    X-Real-IP           : {chat_meta.get('client_ip', 'unknown')}",
+            f"    X-Forwarded-Proto   : {chat_meta.get('forwarded_proto', 'unknown')}",
+            f"    X-Country-Code      : {chat_meta.get('country', 'unknown')}",
+            "",
+            "[3] Nginx ➔ ai-service:8000 (/api/ai/info)",
+            f"    X-Real-IP           : {ai_meta.get('client_ip', 'unknown')}",
+            f"    X-Forwarded-Proto   : {ai_meta.get('forwarded_proto', 'unknown')}",
+            f"    X-Country-Code      : {ai_meta.get('country', 'unknown')}",
+        ]
+        for line in lines:
+            print(line)
+        print(Colors.ok("Proxy header inspection completed."))
+        return True, lines
+
+    def simulate_attack(self, mode: str = "all", country: str = "KP") -> tuple[bool, list[str]]:
+        """Simulates GeoIP blocking, IP blacklisting, or DDoS rate-limiting attacks."""
+        clean_mode = mode.strip().lower() or "all"
+        if clean_mode not in ("geo", "ip", "ddos", "all"):
+            msg = f"Unknown simulation mode '{mode}'. Use: geo, ip, ddos, or all."
+            print(Colors.err(msg))
+            return False, [msg]
+
+        lines: list[str] = []
+        ok = True
+
+        if clean_mode in ("geo", "all"):
+            code = country.strip().upper() or "KP"
+            print(Colors.header(f"Simulation: GeoIP Filter (X-Country-Code: {code})"))
+            res_geo = self.client.get(
+                "/api/chat/health", headers={"X-Country-Code": code}, timeout=5
+            )
+            if res_geo is None:
+                ok = False
+                lines.append("[GeoIP] Request failed: unable to reach Reverse Proxy.")
+            else:
+                if res_geo.status_code == 403:
+                    verdict = "BLOCKED (403)"
+                elif res_geo.status_code == 200:
+                    verdict = "ALLOWED (200)"
+                    if code in ("KP", "RU", "IR", "BLOCKED"):
+                        ok = False
+                else:
+                    verdict = f"ERROR ({res_geo.status_code})"
+                    ok = False
+                lines.append(f"[GeoIP] GET /api/chat/health (X-Country-Code={code}) ➔ {verdict}")
+                lines.append(f"        Response: {res_geo.text.strip()}")
+
+        if clean_mode in ("ip", "all"):
+            print(Colors.header("Simulation: IP Blacklist (X-Simulate-Blocked-IP: 1)"))
+            res_ip = self.client.get(
+                "/api/ai/health", headers={"X-Simulate-Blocked-IP": "1"}, timeout=5
+            )
+            if res_ip is None:
+                ok = False
+                lines.append("[IP Block] Request failed: unable to reach Reverse Proxy.")
+            else:
+                verdict = (
+                    "BLOCKED (403)"
+                    if res_ip.status_code == 403
+                    else f"STATUS ({res_ip.status_code})"
+                )
+                if res_ip.status_code != 403:
+                    ok = False
+                lines.append(f"[IP Block] GET /api/ai/health (X-Simulate-Blocked-IP=1) ➔ {verdict}")
+                lines.append(f"           Response: {res_ip.text.strip()}")
+
+        if clean_mode in ("ddos", "all"):
+            print(
+                Colors.header("Simulation: DDoS Burst (25 concurrent requests -> /api/ai/health)")
+            )
+            with ThreadPoolExecutor(max_workers=10) as pool:
+                responses = list(
+                    pool.map(lambda _: self.client.get("/api/ai/health", timeout=3), range(25))
+                )
+            valid = [r for r in responses if r is not None]
+            if not valid:
+                ok = False
+                lines.append("[DDoS Burst] Request failed: unable to reach Reverse Proxy.")
+            else:
+                c200 = sum(1 for r in valid if r.status_code == 200)
+                c429 = sum(1 for r in valid if r.status_code == 429)
+                if c429 == 0:
+                    ok = False
+                lines.append(
+                    f"[DDoS Burst] 25 concurrent requests ➔ {c200} allowed (200), {c429} throttled (429)"
+                )
+                sample_429 = next((r.text.strip() for r in valid if r.status_code == 429), "")
+                if sample_429:
+                    lines.append(f"             429 Payload: {sample_429}")
+
+        for line in lines:
+            print(line)
+        return ok, lines
+
     def test_security(self) -> bool:
         """Runs the complete security test suite."""
         h_ok = self.test_security_headers()

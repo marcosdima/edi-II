@@ -19,6 +19,8 @@ class InteractiveTerminal(cmd.Cmd):
 Type {Colors.BOLD}'chat'{Colors.RESET} to enter the interactive Chat system (or 'chat test').
 Type {Colors.BOLD}'ai'{Colors.RESET} to enter the interactive AI assistant view (or 'ai <prompt>').
 Type {Colors.BOLD}'security'{Colors.RESET} to test rate limiting, GeoIP blocking & headers.
+Type {Colors.BOLD}'headers'{Colors.RESET} to inspect live proxy & upstream injected headers.
+Type {Colors.BOLD}'simulate'{Colors.RESET} to simulate GeoIP, IP blacklist, or DDoS burst attacks.
 Type {Colors.BOLD}'audit'{Colors.RESET} to view live Nginx audit logs.
 Type {Colors.BOLD}'status'{Colors.RESET} to inspect container health.
 Type {Colors.BOLD}'test'{Colors.RESET} to run the complete end-to-end proxy test suite.
@@ -115,6 +117,25 @@ Type {Colors.BOLD}'help'{Colors.RESET} to list available commands. Type {Colors.
         """Run security verification (headers, GeoIP blocking, rate limiting): security"""
         self.tester.test_security()
 
+    def do_headers(self, arg: str) -> None:
+        """Inspect live proxy & upstream headers: headers [country_code]"""
+        country = arg.strip() or "AR"
+        self.tester.inspect_proxy_headers(country=country)
+
+    def do_simulate(self, arg: str) -> None:
+        """Simulate security attacks: simulate [geo|ip|ddos|all] [country_code]"""
+        tokens = [p for p in arg.strip().split() if p != "--country"]
+        mode = "all"
+        country = "KP"
+        for token in tokens:
+            if token.startswith("--country="):
+                country = token.split("=", 1)[1] or "KP"
+            elif token.lower() in ("geo", "ip", "ddos", "all") and mode == "all":
+                mode = token
+            else:
+                country = token
+        self.tester.simulate_attack(mode=mode, country=country)
+
     def do_audit(self, arg: str) -> None:
         """View live Nginx reverse proxy audit logs: audit [--tail=N]"""
         tail = self._parse_tail(arg.strip().split(), 25)
@@ -180,6 +201,25 @@ def build_parser() -> argparse.ArgumentParser:
     # Testing and security commands
     subparsers.add_parser("test", help="Run full end-to-end proxy verification suite")
     subparsers.add_parser("security", help="Run security verification (headers, GeoIP, rate limit)")
+    headers_parser = subparsers.add_parser(
+        "headers", help="Inspect live proxy & upstream injected headers"
+    )
+    headers_parser.add_argument(
+        "country", nargs="?", default="AR", help="Country code for X-Country-Code header"
+    )
+    sim_parser = subparsers.add_parser(
+        "simulate", help="Simulate GeoIP, IP blacklist, or DDoS burst attacks"
+    )
+    sim_parser.add_argument(
+        "mode",
+        nargs="?",
+        default="all",
+        choices=["geo", "ip", "ddos", "all"],
+        help="Attack type to simulate",
+    )
+    sim_parser.add_argument(
+        "--country", default="KP", help="Country code for geo simulation (default: KP)"
+    )
     audit_parser = subparsers.add_parser("audit", help="Inspect Nginx reverse proxy audit logs")
     audit_parser.add_argument("--tail", type=int, default=25, help="Number of audit log entries")
     subparsers.add_parser("gateway", help="Test gateway root endpoint")
@@ -234,6 +274,12 @@ def main() -> int:
         return 0 if tester.run_all() else 1
     elif args.command == "security":
         return 0 if tester.test_security() else 1
+    elif args.command == "headers":
+        ok, _ = tester.inspect_proxy_headers(country=args.country)
+        return 0 if ok else 1
+    elif args.command == "simulate":
+        ok, _ = tester.simulate_attack(mode=args.mode, country=args.country)
+        return 0 if ok else 1
     elif args.command == "gateway":
         return 0 if tester.test_gateway_root() else 1
     elif args.command == "redirect":

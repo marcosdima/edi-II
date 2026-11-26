@@ -132,6 +132,15 @@ def test_cli_parser():
     assert args_aud.command == "audit"
     assert args_aud.tail == 15
 
+    args_hdr = parser.parse_args(["headers", "AR"])
+    assert args_hdr.command == "headers"
+    assert args_hdr.country == "AR"
+
+    args_sim = parser.parse_args(["simulate", "geo", "--country", "RU"])
+    assert args_sim.command == "simulate"
+    assert args_sim.mode == "geo"
+    assert args_sim.country == "RU"
+
 
 @patch("cli.client.requests.get")
 def test_proxy_tester_security_headers(mock_get):
@@ -211,3 +220,61 @@ def test_nginx_configuration_structure():
     assert "location /api/ai/" in proxy_conf
     assert "proxy_set_header X-Real-IP $remote_addr;" in headers_inc
     assert "proxy_set_header X-Country-Code $http_x_country_code;" in headers_inc
+
+
+@patch("cli.client.requests.get")
+def test_proxy_tester_inspect_headers_and_simulate(mock_get):
+    """Verify ProxyTester live header inspector and interactive attack simulator."""
+    tester = ProxyTester()
+
+    mock_chat = MagicMock(
+        status_code=200,
+        headers={"Server": "nginx", "X-Frame-Options": "SAMEORIGIN"},
+        json=lambda: {
+            "proxy_metadata": {
+                "client_ip": "172.18.0.1",
+                "forwarded_proto": "https",
+                "country": "AR",
+            }
+        },
+    )
+    mock_ai = MagicMock(
+        status_code=200,
+        headers={"Server": "nginx"},
+        json=lambda: {
+            "proxy_metadata": {
+                "client_ip": "172.18.0.1",
+                "forwarded_proto": "https",
+                "country": "AR",
+            }
+        },
+    )
+    mock_get.side_effect = [mock_chat, mock_ai]
+    ok, lines = tester.inspect_proxy_headers(country="AR")
+    assert ok is True
+    assert any("chat-service:8000" in line for line in lines)
+    assert any("ai-service:8000" in line for line in lines)
+
+    # Simulate GeoIP block
+    mock_get.side_effect = [MagicMock(status_code=403, text='{"error":"Forbidden"}')]
+    ok_geo, geo_lines = tester.simulate_attack(mode="geo", country="KP")
+    assert ok_geo is True
+    assert any("BLOCKED (403)" in line for line in geo_lines)
+
+    # Simulate IP block
+    mock_get.side_effect = [MagicMock(status_code=403, text='{"error":"Forbidden"}')]
+    ok_ip, ip_lines = tester.simulate_attack(mode="ip")
+    assert ok_ip is True
+    assert any("BLOCKED (403)" in line for line in ip_lines)
+
+    # Simulate DDoS burst
+    mock_get.side_effect = [MagicMock(status_code=200, text="ok") for _ in range(10)] + [
+        MagicMock(status_code=429, text='{"error":"Too Many Requests"}') for _ in range(15)
+    ]
+    ok_ddos, ddos_lines = tester.simulate_attack(mode="ddos")
+    assert ok_ddos is True
+    assert any("throttled (429)" in line for line in ddos_lines)
+
+    # Invalid mode
+    ok_bad, _ = tester.simulate_attack(mode="invalid_mode")
+    assert ok_bad is False

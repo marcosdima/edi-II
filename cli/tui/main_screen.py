@@ -62,6 +62,18 @@ class MainScreen(BaseTUIScreen):
         CommandSpec(
             "/security", "Run security verification suite (or 3)", aliases=("3", "security")
         ),
+        CommandSpec(
+            "/headers",
+            "Inspect live proxy & upstream headers",
+            args="[country]",
+            aliases=("headers", "proxy", "inspect"),
+        ),
+        CommandSpec(
+            "/simulate",
+            "Simulate attacks (geo, ip, ddos, all)",
+            args="[geo|ip|ddos|all] [country]",
+            aliases=("simulate", "attack"),
+        ),
         CommandSpec("/audit", "Show recent Nginx audit logs (or 4)", aliases=("4", "audit")),
         CommandSpec("/status", "Inspect Docker containers (or 5)", aliases=("5", "status", "ps")),
         CommandSpec("/test", "Run 7 end-to-end proxy tests (or 6)", aliases=("6", "test", "tests")),
@@ -107,7 +119,7 @@ class MainScreen(BaseTUIScreen):
                     auto_scroll=True,
                 )
         yield self.compose_bottom_panel(
-            placeholder="Select [1-6], click a card, or type /help, chat, ai, audit, test...",
+            placeholder="Select [1-6], click a card, or type /help, /headers, /simulate, chat, ai...",
             status_text=" [1-6] Modules  •  Type / for Commands  •  [Ctrl+L] Clear Output  •  [Esc] Exit",
             input_id="main_input",
             status_id="main_status",
@@ -214,6 +226,57 @@ class MainScreen(BaseTUIScreen):
 
         self.app.call_from_thread(status.update, " Tests completed. Ready.")
 
+    @work(thread=True)
+    def action_inspect_headers(self, country: str = "AR") -> None:
+        log = self.query_one(RichLog)
+        status = self.query_one("#main_status", Label)
+        self.app.call_from_thread(status.update, " [•] Inspecting live proxy & upstream headers...")
+        self.app.call_from_thread(
+            log.write, format_section_header("Live Reverse Proxy Header Inspector")
+        )
+        try:
+            ok, lines = self.tester.inspect_proxy_headers(country=country)
+            for line in lines:
+                self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+            if ok:
+                self.app.call_from_thread(
+                    log.write, format_status_ok("Proxy header inspection complete.")
+                )
+            else:
+                self.app.call_from_thread(log.write, format_status_err("Header inspection failed."))
+        except Exception as err:
+            self.app.call_from_thread(
+                log.write, format_system_event(f"Inspection error: {escape(str(err))}")
+            )
+        self.app.call_from_thread(status.update, " Header inspection completed. Ready.")
+
+    @work(thread=True)
+    def action_simulate_attack(self, mode: str = "all", country: str = "KP") -> None:
+        log = self.query_one(RichLog)
+        status = self.query_one("#main_status", Label)
+        self.app.call_from_thread(status.update, f" [•] Running attack simulation ({mode})...")
+        self.app.call_from_thread(
+            log.write, format_section_header(f"Interactive Attack Simulator ({mode.upper()})")
+        )
+        try:
+            ok, lines = self.tester.simulate_attack(mode=mode, country=country)
+            for line in lines:
+                self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+            if ok:
+                self.app.call_from_thread(
+                    log.write,
+                    format_status_ok("Attack simulation completed (type /audit to inspect logs)."),
+                )
+            else:
+                self.app.call_from_thread(
+                    log.write, format_status_err("Simulation finished with warnings/errors.")
+                )
+        except Exception as err:
+            self.app.call_from_thread(
+                log.write, format_system_event(f"Simulation error: {escape(str(err))}")
+            )
+        self.app.call_from_thread(status.update, " Attack simulation completed. Ready.")
+
     def action_exit_app(self) -> None:
         self.app.exit()
 
@@ -227,13 +290,32 @@ class MainScreen(BaseTUIScreen):
         if self.handle_common_command(raw_text):
             return
 
-        cmd = raw_text.lstrip("/").lower()
+        parts = raw_text.lstrip("/").split()
+        if not parts:
+            self.show_help()
+            return
+        cmd = parts[0].lower()
         if cmd in ("1", "chat"):
             self.action_open_chat()
         elif cmd in ("2", "ai"):
             self.action_open_ai()
         elif cmd in ("3", "security"):
             self.action_run_security()
+        elif cmd in ("headers", "proxy", "inspect"):
+            country = parts[1] if len(parts) > 1 else "AR"
+            self.action_inspect_headers(country=country)
+        elif cmd in ("simulate", "attack"):
+            args_rest = [p for p in parts[1:] if p != "--country"]
+            mode = "all"
+            country = "KP"
+            for token in args_rest:
+                if token.startswith("--country="):
+                    country = token.split("=", 1)[1] or "KP"
+                elif token.lower() in ("geo", "ip", "ddos", "all") and mode == "all":
+                    mode = token
+                else:
+                    country = token
+            self.action_simulate_attack(mode=mode, country=country)
         elif cmd in ("4", "audit"):
             self.action_view_audit()
         elif cmd in ("5", "status", "ps", "containers"):

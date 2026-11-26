@@ -479,3 +479,36 @@ def test_chat_screen_invite_and_ai_directives():
                 assert screen.last_seen_id == 11
 
     asyncio.run(_test())
+
+
+def test_main_screen_headers_and_simulate_commands():
+    """Verify /headers and /simulate commands in MainScreen invoke ProxyTester."""
+
+    async def _test():
+        app = ProxyApp()
+        async with app.run_test() as pilot:
+            assert isinstance(app.screen, MainScreen)
+            with (
+                patch.object(
+                    app.screen.tester,
+                    "inspect_proxy_headers",
+                    return_value=(True, ["[1] Client ➔ Nginx Gateway"]),
+                ) as mock_hdr,
+                patch.object(
+                    app.screen.tester,
+                    "simulate_attack",
+                    return_value=(True, ["[GeoIP] BLOCKED (403)"]),
+                ) as mock_sim,
+            ):
+                inp = app.screen.query_one(Input)
+                inp.value = "/headers AR"
+                await pilot.press("enter")
+                await pilot.pause()
+                mock_hdr.assert_called_once_with(country="AR")
+
+                inp.value = "/simulate geo RU"
+                await pilot.press("enter")
+                await pilot.pause()
+                mock_sim.assert_called_once_with(mode="geo", country="RU")
+
+    asyncio.run(_test())
