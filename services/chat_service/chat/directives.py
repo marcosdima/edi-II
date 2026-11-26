@@ -3,12 +3,21 @@ from typing import Any
 
 from flask import Response, jsonify
 
-from .services import ConversationService, ParticipantService
+from .services import (
+    ChatAIService,
+    ConversationService,
+    MessageService,
+    ParticipantService,
+    UserService,
+)
+from .ws import room_broker
 
 
 class DirectiveType(StrEnum):
     TITLE = "/title"
     MEMBERS = "/members"
+    INVITE = "/invite"
+    AI = "/ai"
     LEAVE = "/leave"
     CLEAR = "/clear"
     HELP = "/help"
@@ -75,6 +84,71 @@ def execute_system_directive(conv_id: int, sender: str, raw_command: str) -> tup
             members = [p.to_dict() for p in ParticipantService.get_participants(conv_id)]
             return _directive_success(directive, {"total": len(members), "members": members})
 
+        case DirectiveType.INVITE:
+            target_user = arg.split()[0].strip().lower() if arg else ""
+            if not target_user:
+                return _directive_error("Usage: /invite <username>")
+            if not UserService.get_by_username(target_user):
+                return _directive_error(
+                    f"User '{target_user}' is not registered. Register before inviting."
+                )
+            if ParticipantService.is_participant(conv_id, target_user):
+                return _directive_success(
+                    directive,
+                    {
+                        "added_username": target_user,
+                        "message": f"User '{target_user}' is already in '{conversation.title}'.",
+                    },
+                )
+            ParticipantService.add_participant(conv_id, target_user)
+            return _directive_success(
+                directive,
+                {
+                    "added_username": target_user,
+                    "message": f"User '{target_user}' invited to '{conversation.title}'.",
+                },
+            )
+
+        case DirectiveType.AI:
+            if not arg:
+                return _directive_error("Usage: /ai <question> (or @ai <question>)")
+
+            user_msg = MessageService.create_message(
+                conv_id=conv_id, sender=sender, content=f"@ai {arg}"
+            )
+            user_event = {
+                "type": "chat_message",
+                "id": user_msg.id,
+                "conversation_id": conv_id,
+                "sender": sender,
+                "content": user_msg.content,
+                "created_at": user_msg.created_at.isoformat(),
+            }
+            room_broker.broadcast(conv_id, user_event)
+
+            UserService.register("ai", display_name="AI Assistant")
+            ParticipantService.add_participant(conv_id, "ai")
+            ai_reply = ChatAIService.ask(arg)
+            ai_msg = MessageService.create_message(conv_id=conv_id, sender="ai", content=ai_reply)
+            ai_event = {
+                "type": "chat_message",
+                "id": ai_msg.id,
+                "conversation_id": conv_id,
+                "sender": "ai",
+                "content": ai_msg.content,
+                "created_at": ai_msg.created_at.isoformat(),
+            }
+            room_broker.broadcast(conv_id, ai_event)
+
+            return _directive_success(
+                directive,
+                {
+                    "message": ai_reply,
+                    "user_message": user_event,
+                    "ai_message": ai_event,
+                },
+            )
+
         case DirectiveType.LEAVE:
             ParticipantService.remove_participant(conv_id, sender)
             return _directive_success(
@@ -95,6 +169,14 @@ def execute_system_directive(conv_id: int, sender: str, raw_command: str) -> tup
                 {
                     "command": "/members",
                     "description": "List all current conversation participants",
+                },
+                {
+                    "command": "/invite <user>",
+                    "description": "Invite a registered user to this conversation",
+                },
+                {
+                    "command": "/ai <prompt>",
+                    "description": "Ask the AI assistant inside this conversation (or @ai <prompt>)",
                 },
                 {"command": "/leave", "description": "Leave this conversation"},
                 {

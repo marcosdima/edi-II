@@ -404,6 +404,92 @@ def test_websocket_room_broker_broadcast(client):
         room_broker.unsubscribe(conv_id, dead_ws)
 
 
+def test_system_directive_invite(client):
+    """Verify /invite adds a registered user to a conversation and rejects unregistered ones."""
+    _register_users(client, "marcos", "profe")
+    res_create = client.post(
+        "/conversations", json={"title": "Invite Room", "participants": ["marcos"]}
+    )
+    conv_id = res_create.get_json()["conversation_id"]
+
+    # Missing argument
+    res_missing = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/invite"},
+    )
+    assert res_missing.status_code == 400
+
+    # Unregistered user
+    res_unreg = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/invite ghost_user"},
+    )
+    assert res_unreg.status_code == 400
+
+    # Valid invite
+    res_ok = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/invite profe"},
+    )
+    assert res_ok.status_code == 200
+    assert res_ok.get_json()["added_username"] == "profe"
+
+    # Idempotent re-invite
+    res_dup = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/invite profe"},
+    )
+    assert res_dup.status_code == 200
+
+
+def test_system_directive_ai_and_mention(client):
+    """Verify /ai and @ai persist user question + AI response and add 'ai' participant."""
+    import json
+    from unittest.mock import MagicMock, patch
+
+    _register_users(client, "marcos")
+    res_create = client.post(
+        "/conversations", json={"title": "AI Bridge Room", "participants": ["marcos"]}
+    )
+    conv_id = res_create.get_json()["conversation_id"]
+
+    # Missing prompt returns 400
+    res_empty = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/ai"},
+    )
+    assert res_empty.status_code == 400
+
+    # 1. Offline fallback via @ai mention
+    res_ai = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "@ai What is a reverse proxy?"},
+    )
+    assert res_ai.status_code == 200
+    data = res_ai.get_json()
+    assert data["directive"] == "/ai"
+    assert data["user_message"]["sender"] == "marcos"
+    assert data["ai_message"]["sender"] == "ai"
+
+    # 2. Online mocked AI response via /ai directive
+    mock_http_resp = MagicMock()
+    mock_http_resp.read.return_value = json.dumps(
+        {"response": {"reply": "Mocked AI microservice reply."}}
+    ).encode("utf-8")
+    mock_http_resp.__enter__.return_value = mock_http_resp
+    with patch("chat.services.urllib.request.urlopen", return_value=mock_http_resp):
+        res_online = client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"sender": "marcos", "content": "/ai Explain TLS termination"},
+        )
+        assert res_online.status_code == 200
+        assert res_online.get_json()["ai_message"]["content"] == "Mocked AI microservice reply."
+
+    # Verify all 4 messages (2 Q&A pairs) are persisted in conversation history
+    res_hist = client.get(f"/conversations/{conv_id}/messages")
+    assert res_hist.get_json()["message_count"] == 4
+
+
 def test_malformed_payloads_and_invalid_limit(client):
     """Verify non-string JSON fields and invalid query params return 400 instead of 500."""
     _register_users(client, "marcos")

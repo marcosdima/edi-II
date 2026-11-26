@@ -265,7 +265,12 @@ def post_message(conv_id: int):
             403,
         )
 
-    # Intercept system directive (will NOT be stored in messages)
+    # Normalize '@ai ...' or '/ask ...' into the '/ai ...' directive
+    parts = content.split(maxsplit=1)
+    if parts and parts[0].lower() in ("@ai", "/ask", "/@ai"):
+        content = f"/ai {parts[1]}" if len(parts) > 1 else "/ai"
+
+    # Intercept system directive (will NOT be stored in messages, except /ai which stores Q&A)
     if content.startswith("/"):
         return execute_system_directive(conv_id, sender, content)
 

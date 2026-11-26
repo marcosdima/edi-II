@@ -1,3 +1,8 @@
+import json
+import os
+import urllib.error
+import urllib.request
+
 from .extensions import db
 from .models import Conversation, Message, Participant, User
 
@@ -174,3 +179,37 @@ class MessageService:
             .all()
         )
         return list(reversed(messages))
+
+
+class ChatAIService:
+    """Internal bridge connecting chat-service to ai-service over the Docker network."""
+
+    @staticmethod
+    def ask(prompt: str) -> str:
+        """Queries the AI microservice and returns the reply text (with offline fallback)."""
+        ai_url = os.getenv("AI_SERVICE_URL", "http://ai-service:8000/generate").strip()
+        payload = json.dumps(
+            {
+                "prompt": prompt,
+                "system_prompt": (
+                    "You are an AI assistant participating in a multi-user chat room. "
+                    "Provide a helpful, concise response."
+                ),
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            ai_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                reply = data.get("response", {}).get("reply", "").strip()
+                if reply:
+                    return reply
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            pass
+
+        return f"[Simulated AI Assistant (Offline Mode)] Received question in chat: '{prompt}'."
