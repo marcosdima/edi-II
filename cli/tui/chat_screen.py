@@ -25,6 +25,10 @@ class ChatScreen(BaseTUIScreen):
         CommandSpec("/refresh", "Fetch latest chat messages", aliases=("poll",)),
         CommandSpec("/clear", "Clear local message display", aliases=("clear", "cls")),
         CommandSpec("/title", "Rename this conversation (server)", args="<name>"),
+        CommandSpec("/invite", "Invite a registered user to this room", args="<username>"),
+        CommandSpec(
+            "/ai", "Ask the AI assistant (or @ai <prompt>)", args="<prompt>", aliases=("ask",)
+        ),
         CommandSpec("/members", "List conversation participants (server)"),
         CommandSpec("/leave", "Leave this conversation (server)"),
         CommandSpec("/back", "Return to conversation selector", aliases=("/exit", "/quit")),
@@ -180,6 +184,7 @@ class ChatScreen(BaseTUIScreen):
         res = self.api_post(
             f"/api/chat/conversations/{self.conv_id}/messages",
             {"sender": self.current_user, "content": text},
+            timeout=30,
         )
         self.app.call_from_thread(self._handle_message_response, res, text)
 
@@ -214,8 +219,27 @@ class ChatScreen(BaseTUIScreen):
             elif directive == "/members":
                 members = [escape(m.get("username", "")) for m in data.get("members", [])]
                 log.write(format_system_event(f"Participants: {', '.join(members)}"))
+            elif directive == "/invite":
+                log.write(format_system_event(escape(data.get("message", "User invited."))))
+            elif directive == "/ai":
+                for msg_key in ("user_message", "ai_message"):
+                    m_obj = data.get(msg_key)
+                    if isinstance(m_obj, dict):
+                        m_id = int(m_obj.get("id", 0))
+                        if m_id > self.last_seen_id:
+                            log.write(
+                                format_chat_message(
+                                    sender=str(m_obj.get("sender", "ai")),
+                                    content=str(m_obj.get("content", "")),
+                                    created_at=str(m_obj.get("created_at", "")),
+                                    current_user=self.current_user,
+                                )
+                            )
+                            self.last_seen_id = max(self.last_seen_id, m_id)
             elif directive == "/leave":
                 log.write(format_system_event(data.get("message", "Left conversation.")))
+                if len(self.app.screen_stack) > 1:
+                    self.app.pop_screen()
             else:
                 log.write(format_system_event(f"Directive executed: {escape(res.text)}"))
         elif res.status_code == 400:
@@ -301,7 +325,7 @@ class ChatScreen(BaseTUIScreen):
             return
         if text.startswith("/"):
             cmd_token = text.split()[0].lower()
-            server_directives = {"/title", "/members", "/leave"}
+            server_directives = {"/title", "/members", "/invite", "/ai", "/ask", "/@ai", "/leave"}
             if cmd_token not in server_directives:
                 log.write(
                     format_system_event(

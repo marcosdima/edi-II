@@ -87,6 +87,16 @@ class ConversationView(BaseView):
                 elif directive == "/members":
                     members = [m["username"] for m in data.get("members", [])]
                     print(Colors.ok(f"Participants: {members}"))
+                elif directive == "/invite":
+                    print(Colors.ok(data.get("message", "User invited.")))
+                elif directive == "/ai":
+                    msgs = [
+                        m
+                        for m in (data.get("user_message"), data.get("ai_message"))
+                        if isinstance(m, dict)
+                    ]
+                    if msgs:
+                        self.print_messages(msgs)
                 elif directive == "/clear":
                     print(Colors.ok(data.get("message", "History cleared.")))
                 elif directive == "/leave":

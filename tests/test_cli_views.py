@@ -160,6 +160,43 @@ def test_conversation_view_messaging_and_directives(mock_post, mock_get, capsys)
     captured = capsys.readouterr().out
     assert "Available System Directives" in captured
 
+    # System directive /invite
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "type": "system_directive",
+            "directive": "/invite",
+            "message": "User 'profe' invited.",
+        },
+    )
+    conv.default("/invite profe")
+    captured = capsys.readouterr().out
+    assert "User 'profe' invited." in captured
+
+    # System directive /ai
+    mock_post.return_value = MagicMock(
+        status_code=200,
+        json=lambda: {
+            "type": "system_directive",
+            "directive": "/ai",
+            "user_message": {
+                "id": 3,
+                "sender": "marcos",
+                "content": "@ai Hello AI",
+                "created_at": "2026-11-12T10:02:00",
+            },
+            "ai_message": {
+                "id": 4,
+                "sender": "ai",
+                "content": "Hello from AI service!",
+                "created_at": "2026-11-12T10:02:01",
+            },
+        },
+    )
+    conv.default("/ai Hello AI")
+    captured = capsys.readouterr().out
+    assert "Hello from AI service!" in captured
+
 
 @patch.object(AIView, "api_get")
 @patch.object(AIView, "api_post")

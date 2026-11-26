@@ -413,3 +413,69 @@ def test_chat_screen_login_non_participant_returns_to_inbox():
                 assert app.current_user == "intruder"
 
     asyncio.run(_test())
+
+
+def test_chat_screen_invite_and_ai_directives():
+    """Verify /invite and /ai directives render properly in ChatScreen."""
+
+    async def _test():
+        with (
+            patch.object(ChatScreen, "api_get") as mock_get,
+            patch.object(ChatScreen, "api_post") as mock_post,
+        ):
+            mock_get.return_value = MagicMock(
+                status_code=200,
+                json=lambda: {"title": "Lab Room", "messages": []},
+            )
+
+            def _post_side_effect(endpoint: str, data: dict, timeout: int = 15):
+                content = data.get("content", "")
+                if content.startswith("/invite"):
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "type": "system_directive",
+                            "directive": "/invite",
+                            "message": "User 'profe' invited to 'Lab Room'.",
+                        },
+                    )
+                if content.startswith("/ai"):
+                    return MagicMock(
+                        status_code=200,
+                        json=lambda: {
+                            "type": "system_directive",
+                            "directive": "/ai",
+                            "user_message": {
+                                "id": 10,
+                                "sender": "marcos",
+                                "content": "@ai Explain TLS",
+                                "created_at": "2026-11-12T10:00:00",
+                            },
+                            "ai_message": {
+                                "id": 11,
+                                "sender": "ai",
+                                "content": "TLS encrypts traffic at the gateway.",
+                                "created_at": "2026-11-12T10:00:01",
+                            },
+                        },
+                    )
+                return MagicMock(status_code=200, json=lambda: {})
+
+            mock_post.side_effect = _post_side_effect
+
+            screen = ChatScreen(conv_id=3, title="Lab Room", current_user="marcos")
+            app: App[None] = App()
+            async with app.run_test() as pilot:
+                await app.push_screen(screen)
+                inp = screen.query_one(Input)
+
+                inp.value = "/invite profe"
+                await pilot.press("enter")
+                await pilot.pause()
+
+                inp.value = "/ai Explain TLS"
+                await pilot.press("enter")
+                await pilot.pause()
+                assert screen.last_seen_id == 11
+
+    asyncio.run(_test())
