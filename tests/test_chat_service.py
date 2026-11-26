@@ -402,3 +402,25 @@ def test_websocket_room_broker_broadcast(client):
     finally:
         room_broker.unsubscribe(conv_id, live_ws)
         room_broker.unsubscribe(conv_id, dead_ws)
+
+
+def test_malformed_payloads_and_invalid_limit(client):
+    """Verify non-string JSON fields and invalid query params return 400 instead of 500."""
+    _register_users(client, "marcos")
+    res_create = client.post(
+        "/conversations", json={"title": "Validation Room", "participants": ["marcos"]}
+    )
+    conv_id = res_create.get_json()["conversation_id"]
+
+    assert client.post("/auth/register", json={"username": 123}).status_code == 400
+    assert (
+        client.post("/conversations", json={"title": 123, "participants": [456]}).status_code == 400
+    )
+    assert (
+        client.post(
+            f"/conversations/{conv_id}/messages", json={"sender": ["bad"], "content": 99}
+        ).status_code
+        == 400
+    )
+    assert client.get(f"/conversations/{conv_id}/messages?limit=abc").status_code == 400
+    assert client.get(f"/conversations/{conv_id}/messages?limit=-5").status_code == 200

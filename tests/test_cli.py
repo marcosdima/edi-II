@@ -190,3 +190,24 @@ def test_parse_new_conversation_args():
     assert parse_new_conversation_args("Exam Prep profe") == ("Exam Prep", ["profe"])
     assert parse_new_conversation_args("SoloRoom") == ("SoloRoom", [])
     assert parse_new_conversation_args("") is None
+
+
+def test_nginx_configuration_structure():
+    """Verify Nginx configuration files exist and include critical security & proxy directives."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    nginx_conf = (root / "nginx" / "nginx.conf").read_text(encoding="utf-8")
+    proxy_conf = (root / "nginx" / "conf.d" / "proxy.conf").read_text(encoding="utf-8")
+    headers_inc = (root / "nginx" / "conf.d" / "proxy_headers.inc").read_text(encoding="utf-8")
+
+    assert "server_tokens off;" in nginx_conf
+    assert "log_format audit_log" in nginx_conf
+    assert "ssl_protocols TLSv1.2 TLSv1.3;" in proxy_conf
+    assert "limit_req_zone" in proxy_conf
+    assert "include /etc/nginx/conf.d/proxy_headers.inc;" in proxy_conf
+    assert "location /api/chat/ws/" in proxy_conf
+    assert "location /api/chat/" in proxy_conf
+    assert "location /api/ai/" in proxy_conf
+    assert "proxy_set_header X-Real-IP $remote_addr;" in headers_inc
+    assert "proxy_set_header X-Country-Code $http_x_country_code;" in headers_inc

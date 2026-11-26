@@ -46,6 +46,9 @@ def test_generate_validation_missing_prompt(client):
     res_empty = client.post("/generate", json={"prompt": "   "})
     assert res_empty.status_code == 400
 
+    res_non_str = client.post("/generate", json={"prompt": 12345})
+    assert res_non_str.status_code == 400
+
 
 def test_generate_validation_invalid_temperature(client):
     """Verify 400 Bad Request when temperature is non-numeric."""
