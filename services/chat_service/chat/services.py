@@ -161,13 +161,14 @@ class MessageService:
 
     @staticmethod
     def get_messages(conv_id: int, limit: int = 50) -> list[Message]:
-        """Retrieves messages for a conversation ordered chronologically."""
-        return (
+        """Retrieves the latest messages for a conversation ordered chronologically."""
+        messages = (
             Message.query.filter_by(conversation_id=conv_id)
-            .order_by(Message.created_at.asc())
+            .order_by(Message.id.desc())
             .limit(limit)
             .all()
         )
+        return list(reversed(messages))
 
     @staticmethod
     def get_last_messages(conv_id: int, limit: int = 3) -> list[Message]:
@@ -204,7 +205,7 @@ class ChatAIService:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=15) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 reply = data.get("response", {}).get("reply", "").strip()
                 if reply:

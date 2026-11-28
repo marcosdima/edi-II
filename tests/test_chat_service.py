@@ -510,3 +510,31 @@ def test_malformed_payloads_and_invalid_limit(client):
     )
     assert client.get(f"/conversations/{conv_id}/messages?limit=abc").status_code == 400
     assert client.get(f"/conversations/{conv_id}/messages?limit=-5").status_code == 200
+    assert client.post("/auth/register", json={"username": "bad user/name"}).status_code == 400
+    assert (
+        client.post(
+            f"/conversations/{conv_id}/participants", json={"username": "ghost"}
+        ).status_code
+        == 400
+    )
+
+
+def test_get_messages_returns_latest_messages_chronologically(client):
+    """Verify GET /messages returns the newest messages when count exceeds limit."""
+    _register_users(client, "marcos")
+    res_create = client.post(
+        "/conversations", json={"title": "Long Room", "participants": ["marcos"]}
+    )
+    conv_id = res_create.get_json()["conversation_id"]
+
+    for i in range(1, 61):
+        client.post(
+            f"/conversations/{conv_id}/messages", json={"sender": "marcos", "content": f"m{i}"}
+        )
+
+    res_hist = client.get(f"/conversations/{conv_id}/messages")
+    assert res_hist.status_code == 200
+    msgs = res_hist.get_json()["messages"]
+    assert len(msgs) == 50
+    assert msgs[0]["content"] == "m11"
+    assert msgs[-1]["content"] == "m60"

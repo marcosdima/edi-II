@@ -1,3 +1,5 @@
+import re
+
 from flask import Blueprint, jsonify, request
 
 from .directives import execute_system_directive
@@ -55,6 +57,15 @@ def register_user():
 
     if not username:
         return jsonify({"error": "'username' is required."}), 400
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", username):
+        return (
+            jsonify(
+                {
+                    "error": "'username' may only contain letters, digits, '.', '_' and '-' (max 80 chars)."
+                }
+            ),
+            400,
+        )
 
     user, was_created = UserService.register(username=username, display_name=display_name)
 
@@ -192,9 +203,24 @@ def add_participant(conv_id: int):
 
     if not username:
         return jsonify({"error": "'username' is required."}), 400
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", username):
+        return (
+            jsonify(
+                {
+                    "error": "'username' may only contain letters, digits, '.', '_' and '-' (max 80 chars)."
+                }
+            ),
+            400,
+        )
 
     if not ConversationService.get_by_id(conv_id):
         return jsonify({"error": f"Conversation {conv_id} not found."}), 404
+
+    if not UserService.get_by_username(username):
+        return (
+            jsonify({"error": f"User '{username}' is not registered. Register before adding."}),
+            400,
+        )
 
     ParticipantService.add_participant(conv_id=conv_id, username=username)
 
