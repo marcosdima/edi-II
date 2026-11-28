@@ -135,7 +135,8 @@ class AIScreen(BaseTUIScreen):
 
         if self.handle_common_command(text):
             return
-        if text.startswith("/model"):
+        cmd_lower = text.split()[0].lower()
+        if cmd_lower == "/model":
             parts = text.split(maxsplit=1)
             if len(parts) > 1 and parts[1].strip() != "reset":
                 self.current_model = parts[1].strip()
@@ -145,7 +146,7 @@ class AIScreen(BaseTUIScreen):
                 log.write(format_system_event(f"Model reset to default '{self.default_model}'"))
             self.query_one("#ai_meta", Label).update(f"model: {self.get_active_model()}")
             return
-        elif text.startswith("/temp"):
+        elif cmd_lower == "/temp":
             parts = text.split()
             if len(parts) > 1:
                 try:
@@ -160,7 +161,7 @@ class AIScreen(BaseTUIScreen):
             else:
                 log.write(format_system_event(f"Current temperature: {self.temperature}"))
             return
-        elif text.startswith("/sys"):
+        elif cmd_lower == "/sys":
             parts = text.split(maxsplit=1)
             arg = parts[1].strip() if len(parts) > 1 else ""
             if not arg or arg.lower() in ("reset", "clear", "none"):

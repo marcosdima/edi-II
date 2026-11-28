@@ -1,6 +1,7 @@
 import os
 import shlex
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -53,19 +54,85 @@ class ProxyConfig:
     http_url: str
     https_url: str
     host: str = "localhost"
+    base_path: str = ""
+    country_code: str = ""
 
     @property
     def wss_url(self) -> str:
         """WebSocket Secure base URL derived from https_url."""
+        if self.https_url.startswith("http://"):
+            return self.https_url.replace("http://", "ws://", 1)
         return self.https_url.replace("https://", "wss://", 1)
 
     @property
+    def full_https_url(self) -> str:
+        """Full HTTPS base URL including normalized base_path."""
+        return f"{self.https_url}{self.base_path}"
+
+    @property
     def default_headers(self) -> dict[str, str]:
-        """Optional headers (auto-enabled only for ngrok tunnels or explicit env flag)."""
+        """Optional headers (ngrok skip header and/or X-Country-Code)."""
+        headers: dict[str, str] = {}
         skip_env = os.getenv("PROXY_NGROK_SKIP_WARNING", "").strip().lower()
         if "ngrok" in self.host.lower() or skip_env in ("1", "true", "yes"):
-            return {"ngrok-skip-browser-warning": "true"}
-        return {}
+            headers["ngrok-skip-browser-warning"] = "true"
+        if self.country_code.strip():
+            headers["X-Country-Code"] = self.country_code.strip().upper()
+        return headers
+
+
+def normalize_base_path(raw_path: str) -> str:
+    """Normalize an optional URL path prefix ('' or '/subpath' without trailing slash)."""
+    cleaned = raw_path.strip()
+    if not cleaned or cleaned == "/":
+        return ""
+    if not cleaned.startswith("/"):
+        cleaned = f"/{cleaned}"
+    return cleaned.rstrip("/")
+
+
+def build_proxy_config_from_inputs(
+    server_url: str,
+    base_path: str = "",
+    country_code: str = "",
+) -> ProxyConfig:
+    """Build a ProxyConfig from user-entered server URL/host, optional path, and country code."""
+    raw = server_url.strip() or "https://localhost"
+    if "://" not in raw:
+        raw = f"https://{raw}"
+
+    parsed = urlsplit(raw)
+    scheme = parsed.scheme.lower() if parsed.scheme.lower() in ("http", "https") else "https"
+    host = parsed.hostname or "localhost"
+    explicit_port = parsed.port
+
+    https_port = explicit_port or (80 if scheme == "http" else 443)
+    http_port = 80
+
+    if (
+        explicit_port is None
+        or (scheme == "https" and explicit_port == 443)
+        or (scheme == "http" and explicit_port == 80)
+    ):
+        https_url = f"{scheme}://{host}"
+    else:
+        https_url = f"{scheme}://{host}:{explicit_port}"
+
+    http_url = f"http://{host}"
+    combined_path = normalize_base_path(parsed.path or "")
+    extra_path = normalize_base_path(base_path)
+    if extra_path:
+        combined_path = normalize_base_path(f"{combined_path}{extra_path}")
+
+    return ProxyConfig(
+        http_port=http_port,
+        https_port=https_port,
+        http_url=http_url,
+        https_url=https_url,
+        host=host,
+        base_path=combined_path,
+        country_code=country_code.strip().upper(),
+    )
 
 
 def get_proxy_config() -> ProxyConfig:
@@ -85,8 +152,15 @@ def get_proxy_config() -> ProxyConfig:
     except ValueError:
         https_port = 443
 
-    http_url = f"http://{host}" if http_port == 80 else f"http://{host}:{http_port}"
-    https_url = f"https://{host}" if https_port == 443 else f"https://{host}:{https_port}"
+    is_remote_host = host not in ("localhost", "127.0.0.1")
+    http_url = (
+        f"http://{host}" if (http_port == 80 or is_remote_host) else f"http://{host}:{http_port}"
+    )
+    https_url = (
+        f"https://{host}"
+        if (https_port == 443 or is_remote_host)
+        else f"https://{host}:{https_port}"
+    )
 
     return ProxyConfig(
         http_port=http_port,
@@ -95,6 +169,23 @@ def get_proxy_config() -> ProxyConfig:
         https_url=https_url,
         host=host,
     )
+
+
+def parse_simulate_args(tokens: list[str]) -> tuple[str, str]:
+    """Parse simulate arguments `[geo|ip|ddos|all] [country|--country=XX]`."""
+    cleaned_tokens = [p for p in tokens if p != "--country"]
+    mode = "all"
+    mode_explicit = False
+    country = "KP"
+    for token in cleaned_tokens:
+        if token.startswith("--country="):
+            country = token.split("=", 1)[1] or "KP"
+        elif token.lower() in ("geo", "ip", "ddos", "all") and not mode_explicit:
+            mode = token.lower()
+            mode_explicit = True
+        else:
+            country = token
+    return mode, country
 
 
 def parse_new_conversation_args(raw: str) -> tuple[str, list[str]] | None:

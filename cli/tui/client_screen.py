@@ -1,0 +1,452 @@
+"""Dedicated Client connection screen and connected Client workspace."""
+
+import re
+from typing import Any
+
+from rich.markup import escape
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Input, Label, RichLog, Select, Static
+
+from ..client import ProxyClient
+from ..config import ProxyConfig, build_proxy_config_from_inputs, get_proxy_config
+from .ai_screen import AIScreen
+from .base_screen import BaseTUIScreen, CommandSpec
+from .inbox_screen import InboxScreen
+from .main_screen import MenuCard
+from .theme import (
+    COLOR_FOREGROUND,
+    COLOR_MUTED,
+    COLOR_PRIMARY,
+    format_section_header,
+    format_status_err,
+    format_status_ok,
+    format_system_event,
+)
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+COUNTRY_OPTIONS: list[tuple[str, str]] = [
+    ("AR — Argentina", "AR"),
+    ("US — Estados Unidos", "US"),
+    ("BR — Brasil", "BR"),
+    ("ES — España", "ES"),
+    ("UY — Uruguay", "UY"),
+    ("CL — Chile", "CL"),
+    ("KP — Corea del Norte (Bloqueado)", "KP"),
+    ("RU — Rusia (Bloqueado)", "RU"),
+    ("IR — Irán (Bloqueado)", "IR"),
+    ("BLOCKED — Prueba GeoIP (Bloqueado)", "BLOCKED"),
+]
+
+
+def _default_local_config() -> ProxyConfig:
+    """Return local default ProxyConfig (localhost + configured local HTTPS port)."""
+    env_cfg = get_proxy_config()
+    local_url = (
+        "https://localhost"
+        if env_cfg.https_port == 443
+        else f"https://localhost:{env_cfg.https_port}"
+    )
+    return build_proxy_config_from_inputs(local_url, "/", "AR")
+
+
+CLIENT_CARDS: list[tuple[str, str, str, str]] = [
+    ("1", "CHAT ROOMS", "Salas multiusuario en tiempo real (WSS)", "action_open_chat"),
+    ("2", "AI ASSISTANT", "Asistente LLM vía reverse proxy", "action_open_ai"),
+    ("3", "CONNECTION INFO", "Verificar salud y metadata del servidor", "action_check_connection"),
+    ("4", "DISCONNECT", "Cambiar path, servidor o usuario", "action_disconnect"),
+]
+
+
+class ClientConnectScreen(BaseTUIScreen):
+    """Form screen asking server URL, optional path, username, and country to connect."""
+
+    BINDINGS = [
+        Binding("escape", "go_back", "Volver", show=False),
+    ]
+
+    def __init__(self, config: ProxyConfig | None = None) -> None:
+        super().__init__(config=config or _default_local_config())
+        self._connecting = False
+
+    def compose(self) -> ComposeResult:
+        app_user = str(getattr(self.app, "current_user", "marcos") or "marcos")
+        default_path = self.config.base_path or "/"
+        default_country = (
+            self.config.country_code
+            if self.config.country_code in {code for _, code in COUNTRY_OPTIONS}
+            else "AR"
+        )
+        with Vertical(id="connect_wrapper"):
+            with Vertical(id="connect_panel"):
+                yield Label("CONECTAR AL SERVIDOR", classes="modal-title")
+                yield Label(
+                    "Valores locales precargados por defecto (editables para servidor remoto).",
+                    classes="modal-hint",
+                )
+
+                with Horizontal(classes="connect-row"):
+                    with Vertical(classes="connect-col-wide"):
+                        yield Label("Server URL / Host", classes="modal-label")
+                        yield Input(
+                            value=self.config.https_url,
+                            placeholder="ej. https://localhost o https://abc123.ngrok-free.app",
+                            classes="tui-input",
+                            id="conn_url",
+                        )
+                    with Vertical(classes="connect-col-narrow"):
+                        yield Label("Base Path (opcional)", classes="modal-label")
+                        yield Input(
+                            value=default_path,
+                            placeholder="ej. / o /proxy",
+                            classes="tui-input",
+                            id="conn_path",
+                        )
+
+                yield Label("Usuario", classes="modal-label")
+                yield Input(
+                    value=app_user,
+                    placeholder="ej. marcos",
+                    classes="tui-input",
+                    id="conn_user",
+                )
+
+                yield Label("País (X-Country-Code)", classes="modal-label")
+                yield Select(
+                    COUNTRY_OPTIONS,
+                    value=default_country,
+                    allow_blank=False,
+                    id="conn_country",
+                )
+
+                yield Label("", id="conn_preview", classes="modal-hint")
+                yield Label("", id="conn_status", classes="modal-hint")
+
+                with Horizontal(classes="modal-buttons"):
+                    yield Button("Volver", id="btn_conn_back")
+                    yield Button("Conectar", id="btn_connect", variant="primary")
+
+    def on_mount(self) -> None:
+        self._refresh_preview()
+        self.query_one("#conn_url", Input).focus()
+
+    def _build_config_from_form(self) -> tuple[ProxyConfig, str]:
+        server_url = self.query_one("#conn_url", Input).value.strip()
+        base_path = self.query_one("#conn_path", Input).value.strip()
+        username = self.query_one("#conn_user", Input).value.strip().lower()
+        country_val = self.query_one("#conn_country", Select).value
+        country = str(country_val).strip().upper() if isinstance(country_val, str) else "AR"
+        cfg = build_proxy_config_from_inputs(
+            server_url=server_url,
+            base_path=base_path,
+            country_code=country,
+        )
+        return cfg, username
+
+    def _refresh_preview(self) -> None:
+        raw_url = self.query_one("#conn_url", Input).value.strip()
+        if not raw_url:
+            self.query_one("#conn_preview", Label).update("Target: (ingresá URL/host)")
+            return
+        cfg, _ = self._build_config_from_form()
+        self.query_one("#conn_preview", Label).update(
+            f"Target: {cfg.full_https_url}/api/...  (País: {cfg.country_code})"
+        )
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id in ("conn_url", "conn_path"):
+            self._refresh_preview()
+        else:
+            super().on_input_changed(event)
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "conn_country":
+            self._refresh_preview()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id in ("conn_url", "conn_path", "conn_user"):
+            self._attempt_connect()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "btn_connect":
+            self._attempt_connect()
+        elif event.button.id == "btn_conn_back":
+            self.action_go_back()
+
+    def action_go_back(self) -> None:
+        if len(self.app.screen_stack) > 1:
+            self.app.pop_screen()
+        else:
+            self.app.exit()
+
+    def _attempt_connect(self) -> None:
+        if self._connecting:
+            return
+        status = self.query_one("#conn_status", Label)
+        raw_url = self.query_one("#conn_url", Input).value.strip()
+        raw_user = self.query_one("#conn_user", Input).value.strip().lower()
+
+        if not raw_url:
+            status.update("")
+            self.show_toast(
+                "URL requerida",
+                "Ingresá la URL o host del servidor antes de conectar.",
+                kind="error",
+            )
+            self.query_one("#conn_url", Input).focus()
+            return
+        if not raw_user or not _USERNAME_RE.fullmatch(raw_user):
+            status.update("")
+            self.show_toast(
+                "Usuario inválido",
+                "Usá solo letras, números, '.', '_' o '-' (máx. 80 caracteres).",
+                kind="error",
+            )
+            self.query_one("#conn_user", Input).focus()
+            return
+
+        cfg, username = self._build_config_from_form()
+        self._connecting = True
+        status.update(f"Conectando a {cfg.full_https_url}...")
+        self._connect_worker(cfg, username)
+
+    @work(thread=True)
+    def _connect_worker(self, cfg: ProxyConfig, username: str) -> None:
+        client = ProxyClient(cfg)
+        health_res = client.get("/api/chat/health", timeout=6)
+        if health_res is None:
+            self.app.call_from_thread(
+                self._on_connect_result,
+                False,
+                cfg,
+                username,
+                "Error de conexión",
+                f"No se pudo conectar a {cfg.full_https_url}. Verificá la URL, el path/puerto y que el servidor esté levantado.",
+            )
+            return
+        if health_res.status_code == 403:
+            self.app.call_from_thread(
+                self._on_connect_result,
+                False,
+                cfg,
+                username,
+                "Acceso bloqueado (403)",
+                "El proxy reverso rechazó la petición por política de seguridad (GeoIP o IP blacklist).",
+            )
+            return
+        if health_res.status_code != 200:
+            self.app.call_from_thread(
+                self._on_connect_result,
+                False,
+                cfg,
+                username,
+                f"Error HTTP {health_res.status_code}",
+                f"El servidor respondió HTTP {health_res.status_code} en {cfg.full_https_url}/api/chat/health.",
+            )
+            return
+
+        reg_res = client.post(
+            "/api/chat/auth/register",
+            {"username": username, "display_name": username.capitalize()},
+            timeout=6,
+        )
+        if reg_res is None or reg_res.status_code not in (200, 201):
+            code = reg_res.status_code if reg_res is not None else "sin respuesta"
+            self.app.call_from_thread(
+                self._on_connect_result,
+                False,
+                cfg,
+                username,
+                "Error de registro",
+                f"No se pudo validar o registrar el usuario '{username}' (HTTP {code}).",
+            )
+            return
+
+        self.app.call_from_thread(self._on_connect_result, True, cfg, username, "", "")
+
+    def _on_connect_result(
+        self,
+        ok: bool,
+        cfg: ProxyConfig,
+        username: str,
+        err_title: str,
+        err_body: str,
+    ) -> None:
+        self._connecting = False
+        status = self.query_one("#conn_status", Label)
+        status.update("")
+        if not ok:
+            self.show_toast(err_title, err_body, kind="error")
+            return
+
+        app_state: Any = self.app
+        app_state.current_user = username
+        self.app.push_screen(ClientScreen(config=cfg, current_user=username))
+
+
+class ClientScreen(BaseTUIScreen):
+    """Real Client workspace connected to a specific server URL and path."""
+
+    SCREEN_COMMANDS = [
+        CommandSpec("/help", "Show available client commands", aliases=("help", "?")),
+        CommandSpec("/chat", "Open Chat Rooms (or 1)", aliases=("1", "chat")),
+        CommandSpec("/ai", "Open AI Assistant (or 2)", aliases=("2", "ai")),
+        CommandSpec(
+            "/info", "Inspect live server connection & headers (or 3)", aliases=("3", "info")
+        ),
+        CommandSpec(
+            "/disconnect", "Disconnect and edit server path (or 4)", aliases=("4", "disconnect")
+        ),
+        CommandSpec("/clear", "Clear output log", aliases=("clear", "cls")),
+        CommandSpec("/back", "Return to connection screen", aliases=("back", "exit", "quit")),
+    ]
+
+    BINDINGS = [
+        Binding("1", "open_chat", "Chat", show=False),
+        Binding("2", "open_ai", "AI", show=False),
+        Binding("3", "check_connection", "Info", show=False),
+        Binding("4", "disconnect", "Disconnect", show=False),
+        Binding("ctrl+l", "clear_log", "Clear", show=False),
+        Binding("escape", "disconnect", "Disconnect", show=False),
+    ]
+
+    def __init__(self, config: ProxyConfig, current_user: str = "marcos") -> None:
+        super().__init__(config=config)
+        self.current_user = current_user.strip().lower() or "marcos"
+
+    def compose(self) -> ComposeResult:
+        yield self.compose_header(
+            f"GATEWAY • {self.config.full_https_url}",
+            f"user: {self.current_user}",
+            meta_id="client_user_meta",
+        )
+        yield Static(
+            f"[bold {COLOR_PRIMARY}]CONEXIÓN ACTIVA[/]\n"
+            f"[dim {COLOR_MUTED}]Servidor: {escape(self.config.full_https_url)}  •  Path: {escape(self.config.base_path or '/')}[/]",
+            classes="main-hero",
+        )
+        with Horizontal(id="main_workspace"):
+            with Vertical(id="main_menu_list"):
+                for shortcut, title, desc, action_name in CLIENT_CARDS:
+                    yield MenuCard(shortcut, title, desc, action_name)
+            with Vertical(id="main_output_container"):
+                yield RichLog(
+                    classes="tui-log",
+                    id="client_log",
+                    wrap=True,
+                    min_width=20,
+                    highlight=False,
+                    markup=True,
+                    auto_scroll=True,
+                )
+        yield self.compose_bottom_panel(
+            placeholder="Seleccioná [1-4], clickeá una tarjeta o escribí /chat, /ai, /info, /disconnect...",
+            status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4 / Esc] Desconectar",
+            input_id="client_input",
+            status_id="client_status",
+        )
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+        log = self.query_one(RichLog)
+        log.write(format_status_ok(f"Conectado a {self.config.full_https_url}"))
+        log.write(
+            f"[{COLOR_FOREGROUND}]Usuario: {escape(self.current_user)}  •  "
+            f"WSS: {escape(self.config.wss_url)}{escape(self.config.base_path)}  •  "
+            f"Country: {escape(self.config.country_code or 'default')}[/]"
+        )
+
+    def on_screen_resume(self) -> None:
+        app_user = getattr(self.app, "current_user", None)
+        if app_user:
+            self.current_user = str(app_user)
+            self.query_one("#client_user_meta", Label).update(f"user: {self.current_user}")
+        self.query_one(Input).focus()
+
+    def action_clear_log(self) -> None:
+        self.query_one(RichLog).clear()
+
+    def action_open_chat(self) -> None:
+        self.app.push_screen(InboxScreen(current_user=self.current_user, config=self.config))
+
+    def action_open_ai(self) -> None:
+        self.app.push_screen(AIScreen(config=self.config))
+
+    def action_disconnect(self) -> None:
+        if len(self.app.screen_stack) > 1:
+            self.app.pop_screen()
+        else:
+            self.app.exit()
+
+    @work(thread=True)
+    def action_check_connection(self) -> None:
+        log = self.query_one(RichLog)
+        status = self.query_one("#client_status", Label)
+        self.app.call_from_thread(status.update, " [•] Verificando conexión con el servidor...")
+        self.app.call_from_thread(log.write, format_section_header("Estado de Conexión"))
+
+        chat_res = self.api_get("/api/chat/health", timeout=6)
+        ai_res = self.api_get("/api/ai/info", timeout=6)
+        if chat_res is None or ai_res is None:
+            self.app.call_from_thread(
+                log.write, format_status_err(f"Sin respuesta desde {self.config.full_https_url}")
+            )
+            self.app.call_from_thread(status.update, " Desconectado / sin respuesta.")
+            return
+
+        if chat_res.status_code == 200 and ai_res.status_code == 200:
+            meta = self.client.safe_json(ai_res).get("proxy_metadata", {})
+            cfg = self.client.safe_json(ai_res).get("configuration", {})
+            self.app.call_from_thread(
+                log.write, format_status_ok(f"Gateway activo en {self.config.full_https_url}")
+            )
+            self.app.call_from_thread(
+                log.write,
+                f"[{COLOR_FOREGROUND}]IP vista por upstream: {escape(str(meta.get('client_ip', '?')))}  •  "
+                f"Proto: {escape(str(meta.get('forwarded_proto', '?')))}  •  "
+                f"Country: {escape(str(meta.get('country', '?')))}  •  "
+                f"AI: {escape(str(cfg.get('provider', '?')))}/{escape(str(cfg.get('default_model', '?')))}[/]",
+            )
+            self.app.call_from_thread(status.update, " Conexión saludable.")
+        else:
+            self.app.call_from_thread(
+                log.write,
+                format_status_err(
+                    f"Estado inesperado (chat={chat_res.status_code}, ai={ai_res.status_code})"
+                ),
+            )
+            self.app.call_from_thread(status.update, " Error de conexión.")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        raw_text = event.value.strip()
+        if not raw_text:
+            return
+
+        event.input.value = ""
+        self.record_input_history(raw_text)
+        if self.handle_common_command(raw_text):
+            return
+
+        parts = raw_text.lstrip("/").split()
+        if not parts:
+            self.show_help()
+            return
+        cmd = parts[0].lower()
+
+        if cmd in ("1", "chat"):
+            self.action_open_chat()
+        elif cmd in ("2", "ai"):
+            self.action_open_ai()
+        elif cmd in ("3", "info", "status"):
+            self.action_check_connection()
+        elif cmd in ("4", "disconnect", "back", "exit", "quit", "q"):
+            self.action_disconnect()
+        else:
+            self.query_one(RichLog).write(
+                format_system_event(
+                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o seleccioná [1-4]."
+                )
+            )

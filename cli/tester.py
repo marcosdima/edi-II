@@ -1,16 +1,32 @@
+import re
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from .client import ProxyClient
-from .config import Colors, get_proxy_config
+from .config import Colors, ProxyConfig, get_proxy_config
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class ProxyTester:
     """Performs HTTP and HTTPS verification tests against the Nginx Reverse Proxy."""
 
-    def __init__(self) -> None:
-        self.config = get_proxy_config()
+    def __init__(
+        self,
+        config: ProxyConfig | None = None,
+        output: Callable[[str], None] | None = None,
+    ) -> None:
+        self.config = config or get_proxy_config()
         self.client = ProxyClient(self.config)
+        self._output = output
+
+    def _emit(self, message: str = "") -> None:
+        """Send formatted output either to custom sink (TUI) or stdout (CLI)."""
+        if self._output is not None:
+            self._output(_ANSI_RE.sub("", message))
+        else:
+            print(message)
 
     def test_http_redirect(self) -> bool:
         """Tests that insecure HTTP traffic is redirected with 301 to HTTPS."""
@@ -318,19 +334,19 @@ class ProxyTester:
 
     def inspect_proxy_headers(self, country: str = "AR") -> tuple[bool, list[str]]:
         """Inspects and compares Client -> Nginx -> Upstream headers across both services."""
-        print(Colors.header("Live Reverse Proxy Header Inspector"))
+        self._emit(Colors.header("Live Reverse Proxy Header Inspector"))
         req_headers = {"X-Country-Code": country.upper()}
         chat_res = self.client.get("/api/chat/users", headers=req_headers, timeout=5)
         ai_res = self.client.get("/api/ai/info", headers=req_headers, timeout=5)
 
         if chat_res is None or ai_res is None:
             msg = "Unable to reach Reverse Proxy or upstream services."
-            print(Colors.err(msg))
+            self._emit(Colors.err(msg))
             return False, [msg]
 
         if chat_res.status_code != 200 or ai_res.status_code != 200:
             msg = f"Unexpected status codes (chat={chat_res.status_code}, ai={ai_res.status_code})."
-            print(Colors.err(msg))
+            self._emit(Colors.err(msg))
             return False, [msg]
 
         gw_headers = chat_res.headers
@@ -338,7 +354,7 @@ class ProxyTester:
         ai_meta = self.client.safe_json(ai_res).get("proxy_metadata", {})
 
         lines = [
-            f"[1] Client ➔ Nginx Gateway ({self.config.https_url})",
+            f"[1] Client ➔ Nginx Gateway ({self.config.full_https_url})",
             f"    Sent Header         : X-Country-Code: {country.upper()}",
             f"    Server Masking      : Server: {gw_headers.get('Server', 'unknown')}",
             f"    X-Frame-Options     : {gw_headers.get('X-Frame-Options', 'missing')}",
@@ -356,9 +372,10 @@ class ProxyTester:
             f"    X-Forwarded-Proto   : {ai_meta.get('forwarded_proto', 'unknown')}",
             f"    X-Country-Code      : {ai_meta.get('country', 'unknown')}",
         ]
-        for line in lines:
-            print(line)
-        print(Colors.ok("Proxy header inspection completed."))
+        if self._output is None:
+            for line in lines:
+                self._emit(line)
+            self._emit(Colors.ok("Proxy header inspection completed."))
         return True, lines
 
     def simulate_attack(self, mode: str = "all", country: str = "KP") -> tuple[bool, list[str]]:
@@ -366,7 +383,7 @@ class ProxyTester:
         clean_mode = mode.strip().lower() or "all"
         if clean_mode not in ("geo", "ip", "ddos", "all"):
             msg = f"Unknown simulation mode '{mode}'. Use: geo, ip, ddos, or all."
-            print(Colors.err(msg))
+            self._emit(Colors.err(msg))
             return False, [msg]
 
         lines: list[str] = []
@@ -374,7 +391,7 @@ class ProxyTester:
 
         if clean_mode in ("geo", "all"):
             code = country.strip().upper() or "KP"
-            print(Colors.header(f"Simulation: GeoIP Filter (X-Country-Code: {code})"))
+            self._emit(Colors.header(f"Simulation: GeoIP Filter (X-Country-Code: {code})"))
             res_geo = self.client.get(
                 "/api/chat/health", headers={"X-Country-Code": code}, timeout=5
             )
@@ -395,7 +412,7 @@ class ProxyTester:
                 lines.append(f"        Response: {res_geo.text.strip()}")
 
         if clean_mode in ("ip", "all"):
-            print(Colors.header("Simulation: IP Blacklist (X-Simulate-Blocked-IP: 1)"))
+            self._emit(Colors.header("Simulation: IP Blacklist (X-Simulate-Blocked-IP: 1)"))
             res_ip = self.client.get(
                 "/api/ai/health", headers={"X-Simulate-Blocked-IP": "1"}, timeout=5
             )
@@ -414,7 +431,7 @@ class ProxyTester:
                 lines.append(f"           Response: {res_ip.text.strip()}")
 
         if clean_mode in ("ddos", "all"):
-            print(
+            self._emit(
                 Colors.header("Simulation: DDoS Burst (25 concurrent requests -> /api/ai/health)")
             )
             with ThreadPoolExecutor(max_workers=10) as pool:
@@ -437,8 +454,9 @@ class ProxyTester:
                 if sample_429:
                     lines.append(f"             429 Payload: {sample_429}")
 
-        for line in lines:
-            print(line)
+        if self._output is None:
+            for line in lines:
+                self._emit(line)
         return ok, lines
 
     def test_security(self) -> bool:

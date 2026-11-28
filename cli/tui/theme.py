@@ -29,6 +29,7 @@ OLLAMA_THEME = Theme(
 
 TUI_CSS = """
 Screen {
+    layers: base toast;
     background: #000000;
     color: #ffffff;
     layout: vertical;
@@ -355,6 +356,180 @@ NewConversationModal {
     color: #000000;
     border: solid #ffffff;
     text-style: bold;
+}
+
+/* Initial 2-button role selection screen */
+#role_split {
+    width: 100%;
+    height: 100%;
+    background: #000000;
+    padding: 2 3;
+}
+
+.role-big-btn {
+    width: 1fr;
+    height: 100%;
+    margin: 0 1;
+    background: #080808;
+    color: #e5e5e5;
+    border: solid #333333;
+    text-style: bold;
+    content-align: center middle;
+    text-align: center;
+}
+
+.role-big-btn:hover {
+    background: #141414;
+    border: solid #888888;
+    color: #ffffff;
+}
+
+.role-big-btn:focus {
+    background: #181818;
+    border: solid #ffffff;
+    color: #ffffff;
+}
+
+/* Client connection screen */
+#connect_wrapper {
+    width: 100%;
+    height: 100%;
+    align: center middle;
+    overflow-y: auto;
+    background: #000000;
+}
+
+#connect_panel {
+    width: 74;
+    height: auto;
+    background: #080808;
+    border: solid #333333;
+    padding: 1 2;
+}
+
+#connect_panel > .modal-title {
+    margin-bottom: 0;
+}
+
+#connect_panel > .modal-hint {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+#connect_panel > .modal-label,
+.connect-col-wide > .modal-label,
+.connect-col-narrow > .modal-label {
+    margin-top: 0;
+}
+
+.connect-row {
+    width: 100%;
+    height: auto;
+}
+
+.connect-col-wide {
+    width: 2fr;
+    height: auto;
+    padding-right: 1;
+}
+
+.connect-col-narrow {
+    width: 1fr;
+    height: auto;
+}
+
+#conn_country {
+    width: 100%;
+    height: auto;
+}
+
+#conn_country > SelectCurrent {
+    background: #0c0c0c;
+    border: solid #262626;
+    color: #ffffff;
+}
+
+#conn_country:focus > SelectCurrent {
+    border: solid #525252;
+    background: #121212;
+}
+
+#conn_country > SelectOverlay {
+    width: 100%;
+    max-height: 10;
+    background: #080808;
+    border: solid #333333;
+    color: #e5e5e5;
+}
+
+#conn_preview,
+#conn_status {
+    width: 100%;
+    height: auto;
+    margin-top: 1;
+}
+
+/* Expandable toast notification overlay */
+#toast_layer {
+    layer: toast;
+    width: 100%;
+    height: auto;
+    align: right top;
+    padding: 1 2;
+    display: none;
+}
+
+.toast-card {
+    width: 52;
+    max-width: 90%;
+    height: auto;
+    margin-bottom: 1;
+    background: #0d0d0d;
+    border: solid #525252;
+    padding: 0 1;
+}
+
+.toast-card.toast-error {
+    border: solid #ffffff;
+}
+
+.toast-header {
+    width: 100%;
+    height: auto;
+}
+
+.toast-title {
+    width: 1fr;
+    height: auto;
+    text-style: bold;
+    color: #ffffff;
+}
+
+.toast-chevron {
+    width: auto;
+    height: auto;
+    color: #a3a3a3;
+    padding: 0 1;
+}
+
+.toast-close {
+    width: auto;
+    height: auto;
+    color: #737373;
+}
+
+.toast-close:hover {
+    color: #ffffff;
+}
+
+.toast-body {
+    width: 100%;
+    height: auto;
+    color: #d4d4d4;
+    border-top: solid #262626;
+    margin-top: 1;
+    padding-top: 1;
+    display: none;
 }
 """
 

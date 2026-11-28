@@ -27,7 +27,7 @@ class ProxyClient:
         headers: dict[str, str] | None = None,
     ) -> requests.Response | None:
         """Send a GET request to the reverse proxy."""
-        url = f"{self.config.https_url}{endpoint}"
+        url = f"{self.config.full_https_url}{endpoint}"
         try:
             return requests.get(
                 url, headers=self._merge_headers(headers), verify=False, timeout=timeout
@@ -46,7 +46,7 @@ class ProxyClient:
     ) -> requests.Response | None:
         """Send a HEAD request to the reverse proxy (HTTP or HTTPS)."""
         base = self.config.http_url if use_http else self.config.https_url
-        url = f"{base}{endpoint}"
+        url = f"{base}{self.config.base_path}{endpoint}"
         try:
             return requests.head(
                 url,
@@ -66,7 +66,7 @@ class ProxyClient:
         headers: dict[str, str] | None = None,
     ) -> requests.Response | None:
         """Send a POST request with JSON payload to the reverse proxy."""
-        url = f"{self.config.https_url}{endpoint}"
+        url = f"{self.config.full_https_url}{endpoint}"
         try:
             return requests.post(
                 url,

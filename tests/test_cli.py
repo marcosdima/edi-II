@@ -3,7 +3,12 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from cli.config import get_proxy_config, parse_new_conversation_args
+from cli.config import (
+    build_proxy_config_from_inputs,
+    get_proxy_config,
+    parse_new_conversation_args,
+    parse_simulate_args,
+)
 from cli.manager import DockerManager
 from cli.terminal import build_parser
 from cli.tester import ProxyTester
@@ -278,3 +283,24 @@ def test_proxy_tester_inspect_headers_and_simulate(mock_get):
     # Invalid mode
     ok_bad, _ = tester.simulate_attack(mode="invalid_mode")
     assert ok_bad is False
+
+
+def test_build_proxy_config_from_inputs_and_simulate_parser():
+    """Verify client URL/path builder and simulate argument parser."""
+    cfg = build_proxy_config_from_inputs(
+        "https://abc123.ngrok-free.app:8443/lab",
+        base_path="/proxy/",
+        country_code="ar",
+    )
+    assert cfg.host == "abc123.ngrok-free.app"
+    assert cfg.https_url == "https://abc123.ngrok-free.app:8443"
+    assert cfg.base_path == "/lab/proxy"
+    assert cfg.full_https_url == "https://abc123.ngrok-free.app:8443/lab/proxy"
+    assert cfg.wss_url == "wss://abc123.ngrok-free.app:8443"
+    assert cfg.default_headers == {
+        "ngrok-skip-browser-warning": "true",
+        "X-Country-Code": "AR",
+    }
+
+    assert parse_simulate_args(["all", "geo"]) == ("all", "geo")
+    assert parse_simulate_args(["geo", "--country", "RU"]) == ("geo", "RU")

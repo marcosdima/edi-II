@@ -89,7 +89,9 @@ class ChatScreen(BaseTUIScreen):
     @work(exclusive=True, group="ws_listener")
     async def listen_websocket(self) -> None:
         """Stream real-time incoming messages over WSS through Nginx."""
-        ws_url = f"{self.config.wss_url}/api/chat/ws/conversations/{self.conv_id}"
+        ws_url = (
+            f"{self.config.wss_url}{self.config.base_path}/api/chat/ws/conversations/{self.conv_id}"
+        )
         ssl_ctx = ssl.create_default_context()
         ssl_ctx.check_hostname = False
         ssl_ctx.verify_mode = ssl.CERT_NONE
@@ -210,7 +212,7 @@ class ChatScreen(BaseTUIScreen):
             data = self.client.safe_json(res)
             directive = data.get("directive", "")
             if directive == "/title":
-                new_title = text.split(maxsplit=1)[1] if " " in text else self.conv_title
+                new_title = text.split(maxsplit=1)[1].strip() if " " in text else self.conv_title
                 self.conv_title = new_title
                 self.query_one("#header_title", Label).update(
                     f"#{self.conv_id} {escape(self.conv_title)}"
@@ -297,10 +299,11 @@ class ChatScreen(BaseTUIScreen):
         self.record_input_history(text)
         log = self.query_one(RichLog)
 
+        cmd_lower = text.split()[0].lower()
         if text.lower() in ("/back", "/exit", "/quit", "/conversations", "back", "exit", "leave"):
             self.app.pop_screen()
             return
-        if text.startswith("/login") or text.startswith("login "):
+        if cmd_lower in ("/login", "login"):
             parts = text.split()
             if len(parts) > 1:
                 new_user = parts[1].strip().lower()

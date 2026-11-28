@@ -7,8 +7,11 @@ from textual.widgets import Input
 from cli.tui.ai_screen import AIScreen
 from cli.tui.app import ProxyApp
 from cli.tui.chat_screen import ChatScreen
+from cli.tui.client_screen import ClientConnectScreen, ClientScreen
 from cli.tui.inbox_screen import InboxScreen, NewConversationModal, UserChip
 from cli.tui.main_screen import MainScreen
+from cli.tui.role_screen import RoleSelectScreen
+from cli.tui.server_screen import ServerScreen
 from cli.tui.theme import format_card, format_chat_message, format_dot_matrix, format_system_event
 
 
@@ -118,7 +121,7 @@ def test_proxy_app_main_navigation():
             )
             mock_post.return_value = MagicMock(status_code=200, json=lambda: {})
 
-            app = ProxyApp()
+            app = ProxyApp(initial_view="main")
             async with app.run_test() as pilot:
                 assert isinstance(app.screen, MainScreen)
 
@@ -245,7 +248,7 @@ def test_main_screen_cards_and_ai_slash_commands():
                 },
             )
 
-            app = ProxyApp()
+            app = ProxyApp(initial_view="main")
             async with app.run_test() as pilot:
                 assert isinstance(app.screen, MainScreen)
                 cards = app.screen.query(MenuCard)
@@ -394,7 +397,7 @@ def test_chat_screen_login_non_participant_returns_to_inbox():
 
             mock_chat_get.side_effect = _chat_get_side_effect
 
-            app = ProxyApp()
+            app = ProxyApp(initial_view="main")
             async with app.run_test() as pilot:
                 inbox = InboxScreen(current_user="marcos")
                 chat = ChatScreen(conv_id=5, title="Private Room", current_user="marcos")
@@ -485,7 +488,7 @@ def test_main_screen_headers_and_simulate_commands():
     """Verify /headers and /simulate commands in MainScreen invoke ProxyTester."""
 
     async def _test():
-        app = ProxyApp()
+        app = ProxyApp(initial_view="main")
         async with app.run_test() as pilot:
             assert isinstance(app.screen, MainScreen)
             with (
@@ -510,5 +513,133 @@ def test_main_screen_headers_and_simulate_commands():
                 await pilot.press("enter")
                 await pilot.pause()
                 mock_sim.assert_called_once_with(mode="geo", country="RU")
+
+    asyncio.run(_test())
+
+
+def test_role_select_only_two_buttons_and_server_flow():
+    """Verify ProxyApp launches on RoleSelectScreen with 2 buttons and ServerScreen starts stack."""
+    import subprocess
+
+    from textual.widgets import Button
+
+    async def _test():
+        with patch("cli.tui.server_screen.DockerManager.run_compose_cmd") as mock_compose:
+            mock_compose.return_value = subprocess.CompletedProcess(
+                ["docker", "compose", "up", "-d"], 0, "Started", ""
+            )
+            app = ProxyApp()
+            async with app.run_test() as pilot:
+                assert isinstance(app.screen, RoleSelectScreen)
+                buttons = app.screen.query(Button)
+                assert len(buttons) == 2
+                assert {b.id for b in buttons} == {"btn_server", "btn_client"}
+                assert len(app.screen.query(Input)) == 0
+
+                await pilot.click("#btn_server")
+                await pilot.pause()
+                await pilot.pause()
+                assert isinstance(app.screen, ServerScreen)
+                mock_compose.assert_any_call(["up", "-d"], capture_output=True)
+
+    asyncio.run(_test())
+
+
+def test_client_connect_with_path_and_client_screen_flow(monkeypatch):
+    """Verify ClientConnectScreen local defaults, country selector, custom path, and ClientScreen."""
+    from textual.widgets import Select
+
+    monkeypatch.setenv("PROXY_HOST", "https://remote-should-not-override-local.example.com")
+    monkeypatch.delenv("PROXY_HTTPS_PORT", raising=False)
+
+    async def _test():
+        with (
+            patch("cli.client.requests.get") as mock_get,
+            patch("cli.client.requests.post") as mock_post,
+        ):
+            mock_get.return_value = MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "service": "chat-service",
+                    "status": "healthy",
+                    "conversations": [],
+                    "configuration": {"provider": "groq", "default_model": "llama-3.3-70b"},
+                    "proxy_metadata": {
+                        "client_ip": "127.0.0.1",
+                        "forwarded_proto": "https",
+                        "country": "US",
+                    },
+                },
+            )
+            mock_post.return_value = MagicMock(
+                status_code=201,
+                json=lambda: {"status": "created", "user": {"username": "lucas"}},
+            )
+
+            app = ProxyApp()
+            async with app.run_test() as pilot:
+                assert isinstance(app.screen, RoleSelectScreen)
+                await pilot.click("#btn_client")
+                await pilot.pause()
+                assert isinstance(app.screen, ClientConnectScreen)
+
+                # Local defaults prefilled regardless of remote PROXY_HOST
+                assert app.screen.query_one("#conn_url", Input).value == "https://localhost"
+                assert app.screen.query_one("#conn_path", Input).value == "/"
+                assert app.screen.query_one("#conn_user", Input).value == "marcos"
+                country_select = app.screen.query_one("#conn_country", Select)
+                assert country_select.value == "AR"
+
+                app.screen.query_one("#conn_url", Input).value = "https://proxy.example.com:8443"
+                app.screen.query_one("#conn_path", Input).value = "/edi2"
+                app.screen.query_one("#conn_user", Input).value = "lucas"
+                country_select.value = "US"
+
+                await pilot.click("#btn_connect")
+                await pilot.pause()
+                await pilot.pause()
+
+                assert isinstance(app.screen, ClientScreen)
+                assert app.screen.config.full_https_url == "https://proxy.example.com:8443/edi2"
+                assert app.screen.config.country_code == "US"
+                assert app.screen.current_user == "lucas"
+
+                called_urls = [c.args[0] for c in mock_get.call_args_list]
+                assert "https://proxy.example.com:8443/edi2/api/chat/health" in called_urls
+                assert mock_get.call_args_list[0].kwargs["headers"]["X-Country-Code"] == "US"
+
+    asyncio.run(_test())
+
+
+def test_client_connect_error_shows_expandable_toast():
+    """Verify connection errors render a collapsed toast that expands on click to show the body."""
+    from textual.widgets import Static
+
+    from cli.tui.toast import ExpandableToast
+
+    async def _test():
+        with patch("cli.client.requests.get") as mock_get:
+            mock_get.return_value = MagicMock(status_code=403, text='{"error":"Forbidden"}')
+
+            app = ProxyApp()
+            async with app.run_test() as pilot:
+                await pilot.click("#btn_client")
+                await pilot.pause()
+                assert isinstance(app.screen, ClientConnectScreen)
+
+                await pilot.click("#btn_connect")
+                await pilot.pause()
+                await pilot.pause()
+
+                toast = app.screen.query_one(ExpandableToast)
+                assert toast.toast_title == "Acceso bloqueado (403)"
+                assert toast.expanded is False
+                body_widget = toast.query_one(".toast-body", Static)
+                assert body_widget.display is False
+
+                await pilot.click(ExpandableToast)
+                await pilot.pause()
+                assert toast.expanded is True
+                assert body_widget.display is True
 
     asyncio.run(_test())

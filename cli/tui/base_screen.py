@@ -13,6 +13,7 @@ from textual.widgets.option_list import Option
 from ..client import ProxyClient
 from ..config import ProxyConfig, get_proxy_config
 from .theme import COLOR_DIM, COLOR_PRIMARY, format_command_help
+from .toast import ExpandableToast
 
 
 @dataclass(frozen=True)
@@ -294,3 +295,27 @@ class BaseTUIScreen(Screen[None]):
     ) -> requests.Response | None:
         """Send a POST request with JSON payload to the reverse proxy."""
         return self.client.post(endpoint, data, timeout=timeout)
+
+    def show_toast(
+        self,
+        title: str,
+        body: str,
+        *,
+        kind: str = "error",
+        max_toasts: int = 3,
+    ) -> ExpandableToast:
+        """Display an expandable toast notification floating above the screen."""
+        try:
+            layer = self.query_one("#toast_layer", Vertical)
+        except Exception:
+            layer = Vertical(id="toast_layer")
+            self.mount(layer)
+
+        existing = list(layer.query(ExpandableToast))
+        while len(existing) >= max_toasts:
+            existing.pop(0).remove()
+
+        toast = ExpandableToast(title=title, body=body, kind=kind)
+        layer.display = True
+        layer.mount(toast)
+        return toast

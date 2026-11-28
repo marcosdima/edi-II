@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 import requests
@@ -105,7 +106,8 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
             usernames = [
                 str(u.get("username", "")).strip().lower()
                 for u in users
-                if u.get("username") and str(u.get("username")).strip().lower() != self.current_user
+                if u.get("username")
+                and str(u.get("username")).strip().lower() not in (self.current_user, "ai")
             ]
         self.app.call_from_thread(self._populate_user_chips, usernames, ok)
 
@@ -113,7 +115,8 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
         grid = self.query_one("#user_chips_grid", Grid)
         status = self.query_one("#modal_users_status", Label)
         for uname in usernames:
-            grid.mount(UserChip(uname, id=f"chip_{uname}"))
+            safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", uname)
+            grid.mount(UserChip(uname, id=f"chip_{safe_id}"))
         if not ok:
             status.update("Could not load other users (creating solo room).")
         elif not usernames:

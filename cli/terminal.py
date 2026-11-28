@@ -2,7 +2,7 @@ import argparse
 import cmd
 import sys
 
-from .config import Colors, get_proxy_config
+from .config import Colors, get_proxy_config, parse_simulate_args
 from .manager import DockerManager
 from .tester import ProxyTester
 from .tui import ProxyApp
@@ -124,16 +124,7 @@ Type {Colors.BOLD}'help'{Colors.RESET} to list available commands. Type {Colors.
 
     def do_simulate(self, arg: str) -> None:
         """Simulate security attacks: simulate [geo|ip|ddos|all] [country_code]"""
-        tokens = [p for p in arg.strip().split() if p != "--country"]
-        mode = "all"
-        country = "KP"
-        for token in tokens:
-            if token.startswith("--country="):
-                country = token.split("=", 1)[1] or "KP"
-            elif token.lower() in ("geo", "ip", "ddos", "all") and mode == "all":
-                mode = token
-            else:
-                country = token
+        mode, country = parse_simulate_args(arg.strip().split())
         self.tester.simulate_attack(mode=mode, country=country)
 
     def do_audit(self, arg: str) -> None:

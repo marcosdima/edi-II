@@ -8,7 +8,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Input, Label, RichLog, Static
 
-from ..config import ProxyConfig
+from ..config import ProxyConfig, parse_simulate_args
 from ..tester import ProxyTester
 from .ai_screen import AIScreen
 from .base_screen import BaseTUIScreen, CommandSpec
@@ -95,7 +95,12 @@ class MainScreen(BaseTUIScreen):
 
     def __init__(self, config: ProxyConfig | None = None) -> None:
         super().__init__(config=config)
-        self.tester = ProxyTester()
+        self.tester = ProxyTester(config=self.config, output=self._emit_tester_line)
+
+    def _emit_tester_line(self, line: str) -> None:
+        """Route ProxyTester output safely into the RichLog from worker threads."""
+        log = self.query_one(RichLog)
+        self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
 
     def compose(self) -> ComposeResult:
         yield self.compose_header("SISTEMAS OPERATIVOS • FINAL EDI II", "Proxy Reverso - Nginx")
@@ -305,16 +310,7 @@ class MainScreen(BaseTUIScreen):
             country = parts[1] if len(parts) > 1 else "AR"
             self.action_inspect_headers(country=country)
         elif cmd in ("simulate", "attack"):
-            args_rest = [p for p in parts[1:] if p != "--country"]
-            mode = "all"
-            country = "KP"
-            for token in args_rest:
-                if token.startswith("--country="):
-                    country = token.split("=", 1)[1] or "KP"
-                elif token.lower() in ("geo", "ip", "ddos", "all") and mode == "all":
-                    mode = token
-                else:
-                    country = token
+            mode, country = parse_simulate_args(parts[1:])
             self.action_simulate_attack(mode=mode, country=country)
         elif cmd in ("4", "audit"):
             self.action_view_audit()
