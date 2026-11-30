@@ -1,8 +1,10 @@
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 
 from rich.markup import escape
-from textual import work
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -12,11 +14,21 @@ from ..config import ProxyConfig, parse_simulate_args
 from ..tester import ProxyTester
 from .ai_screen import AIScreen
 from .base_screen import BaseTUIScreen, CommandSpec
+from .copy_bar import CopyCommandBar
 from .inbox_screen import InboxScreen
+from .step_loader import TestStepLoader
 from .theme import (
+    COLOR_ERROR,
     COLOR_FOREGROUND,
+    COLOR_INFO,
     COLOR_MUTED,
     COLOR_PRIMARY,
+    COLOR_SUCCESS,
+    COLOR_WARNING,
+    format_container_ps_output,
+    format_docker_compose_output,
+    format_log_line,
+    format_nginx_audit_lines,
     format_section_header,
     format_status_err,
     format_status_ok,
@@ -24,12 +36,12 @@ from .theme import (
 )
 
 DASHBOARD_CARDS: list[tuple[str, str, str, str]] = [
-    ("1", "CHAT SYSTEM", "Multi-user rooms & directives", "action_open_chat"),
-    ("2", "AI ASSISTANT", "Groq LLM & offline fallback", "action_open_ai"),
-    ("3", "SECURITY SUITE", "GeoIP & Rate Limiting (429)", "action_run_security"),
-    ("4", "AUDIT LOGS", "Live Nginx traffic & TLS logs", "action_view_audit"),
-    ("5", "CONTAINERS", "Docker compose health & status", "action_view_containers"),
-    ("6", "FULL TEST SUITE", "7 end-to-end proxy checks", "action_run_tests"),
+    ("1", "SALAS DE CHAT", "Mensajería multiusuario y directivas", "action_open_chat"),
+    ("2", "ASISTENTE IA", "Groq LLM y modo fallback offline", "action_open_ai"),
+    ("3", "SEGURIDAD", "GeoIP, cabeceras y Rate Limiting (429)", "action_run_security"),
+    ("4", "LOGS AUDITORÍA", "Tráfico Nginx, TLS y códigos HTTP", "action_view_audit"),
+    ("5", "CONTENEDORES", "Estado y salud de Docker Compose", "action_view_containers"),
+    ("6", "SUITE DE TESTS", "7 pruebas paso a paso del proxy", "action_run_tests"),
 ]
 
 
@@ -56,29 +68,31 @@ class MainScreen(BaseTUIScreen):
     """Main dashboard menu screen unified with the dark minimalist aesthetic."""
 
     SCREEN_COMMANDS = [
-        CommandSpec("/help", "Show available commands", aliases=("help", "?")),
-        CommandSpec("/chat", "Open multi-user chat inbox (or 1)", aliases=("1", "chat")),
-        CommandSpec("/ai", "Open AI completion assistant (or 2)", aliases=("2", "ai")),
-        CommandSpec(
-            "/security", "Run security verification suite (or 3)", aliases=("3", "security")
-        ),
+        CommandSpec("/help", "Mostrar comandos disponibles", aliases=("help", "?")),
+        CommandSpec("/chat", "Abrir bandeja de chat multiusuario (o 1)", aliases=("1", "chat")),
+        CommandSpec("/ai", "Abrir asistente de IA (o 2)", aliases=("2", "ai")),
+        CommandSpec("/security", "Ejecutar pruebas de seguridad (o 3)", aliases=("3", "security")),
         CommandSpec(
             "/headers",
-            "Inspect live proxy & upstream headers",
-            args="[country]",
+            "Inspeccionar cabeceras del proxy y upstream",
+            args="[país]",
             aliases=("headers", "proxy", "inspect"),
         ),
         CommandSpec(
             "/simulate",
-            "Simulate attacks (geo, ip, ddos, all)",
-            args="[geo|ip|ddos|all] [country]",
+            "Simular bloqueos y carga (geo, ip, ddos, all)",
+            args="[geo|ip|ddos|all] [país]",
             aliases=("simulate", "attack"),
         ),
-        CommandSpec("/audit", "Show recent Nginx audit logs (or 4)", aliases=("4", "audit")),
-        CommandSpec("/status", "Inspect Docker containers (or 5)", aliases=("5", "status", "ps")),
-        CommandSpec("/test", "Run 7 end-to-end proxy tests (or 6)", aliases=("6", "test", "tests")),
-        CommandSpec("/clear", "Clear output log", aliases=("clear", "cls")),
-        CommandSpec("/exit", "Exit application", aliases=("exit", "quit", "q")),
+        CommandSpec(
+            "/audit", "Ver últimos logs de auditoría de Nginx (o 4)", aliases=("4", "audit")
+        ),
+        CommandSpec("/status", "Ver contenedores Docker (o 5)", aliases=("5", "status", "ps")),
+        CommandSpec(
+            "/test", "Ejecutar 7 pruebas paso a paso (o 6)", aliases=("6", "test", "tests")
+        ),
+        CommandSpec("/clear", "Limpiar consola de salida", aliases=("clear", "cls")),
+        CommandSpec("/exit", "Salir de la aplicación", aliases=("exit", "quit", "q")),
     ]
 
     BINDINGS = [
@@ -96,17 +110,87 @@ class MainScreen(BaseTUIScreen):
     def __init__(self, config: ProxyConfig | None = None) -> None:
         super().__init__(config=config)
         self.tester = ProxyTester(config=self.config, output=self._emit_tester_line)
+        self._step_lock = threading.Lock()
+        self._step_event = threading.Event()
+        self._cancel_event = threading.Event()
+        self._waiting_for_step = False
+        self._step_cancelled = False
+        self._tests_running = False
+        self._buffering_step = False
+        self._step_buffer: list[str] = []
+        self._step_started_at = 0.0
+
+    def _safe_ui(self, callback: object, *args: object) -> None:
+        """Schedule a main-thread UI callback safely from a worker thread."""
+        if not self.is_mounted or not callable(callback):
+            return
+        try:
+            self.app.call_from_thread(callback, *args)
+        except RuntimeError:
+            pass
+
+    def _ui_write_log(self, markup: str) -> None:
+        if self.is_mounted:
+            self.query_one(RichLog).write(markup)
+
+    def _ui_set_badge(self, text: str, color: str = COLOR_MUTED) -> None:
+        if self.is_mounted:
+            self.query_one("#main_log_badge", Label).update(f"[{color}]{escape(text)}[/]")
+
+    def _ui_set_status(self, text: str) -> None:
+        if self.is_mounted:
+            self.query_one("#main_status", Label).update(text)
+
+    def _ui_focus_input(self) -> None:
+        if self.is_mounted:
+            self.query_one(Input).focus()
+
+    def _ui_step_start(self, idx: int, total: int, name: str) -> None:
+        if not self.is_mounted:
+            return
+        self.query_one("#main_copy_bar", CopyCommandBar).clear_command()
+        self.query_one("#main_step_loader", TestStepLoader).start_step(idx, total, name)
+        self._ui_set_badge(f"TEST {idx}/{total}...", COLOR_INFO)
+        self._ui_set_status(f" [•] Running test {idx}/{total}: {name}...")
+
+    def _ui_step_finish(self, passed: bool) -> None:
+        if self.is_mounted:
+            self.query_one("#main_step_loader", TestStepLoader).finish_step(passed)
+
+    def _ui_hide_loader(self) -> None:
+        if self.is_mounted:
+            self.query_one("#main_step_loader", TestStepLoader).hide_loader()
+
+    def _ui_set_copy_cmd(self, cmd: str) -> None:
+        if self.is_mounted:
+            self.query_one("#main_copy_bar", CopyCommandBar).set_command(cmd)
+
+    def _cancel_pending_step(self) -> None:
+        with self._step_lock:
+            self._step_cancelled = True
+            self._cancel_event.set()
+            self._step_event.set()
 
     def _emit_tester_line(self, line: str) -> None:
         """Route ProxyTester output safely into the RichLog from worker threads."""
-        log = self.query_one(RichLog)
-        self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+        if line.strip().startswith("Probar manual:"):
+            cmd = line.partition(":")[2].strip()
+            if cmd:
+                self._safe_ui(self._ui_set_copy_cmd, cmd)
+            return
+        if self._buffering_step:
+            self._step_buffer.append(line)
+            return
+        self._safe_ui(self._ui_write_log, format_log_line(line))
+
+    def _set_log_badge(self, text: str, color: str = COLOR_MUTED) -> None:
+        self._safe_ui(self._ui_set_badge, text, color)
 
     def compose(self) -> ComposeResult:
         yield self.compose_header("SISTEMAS OPERATIVOS • FINAL EDI II", "Proxy Reverso - Nginx")
         yield Static(
-            f"[bold {COLOR_PRIMARY}]REVERSE PROXY GATEWAY[/]\n"
-            f"[dim {COLOR_MUTED}]Select a module card below or type a command  •  Type / for command hints[/]",
+            f"[bold {COLOR_PRIMARY}]GATEWAY PROXY REVERSO[/]\n"
+            f"[dim {COLOR_MUTED}]Seleccioná una tarjeta o escribí un comando  •  Escribí / para ver opciones[/]",
             classes="main-hero",
         )
         with Horizontal(id="main_workspace"):
@@ -114,6 +198,12 @@ class MainScreen(BaseTUIScreen):
                 for shortcut, title, desc, action_name in DASHBOARD_CARDS:
                     yield MenuCard(shortcut, title, desc, action_name)
             with Vertical(id="main_output_container"):
+                with Horizontal(classes="log-panel-header"):
+                    yield Label("CONSOLA DE LOGS", classes="log-panel-title")
+                    yield Label(
+                        "LISTO  •  [Ctrl+L] Limpiar", id="main_log_badge", classes="log-panel-badge"
+                    )
+                yield TestStepLoader(id="main_step_loader")
                 yield RichLog(
                     classes="tui-log",
                     id="main_log",
@@ -123,9 +213,10 @@ class MainScreen(BaseTUIScreen):
                     markup=True,
                     auto_scroll=True,
                 )
+                yield CopyCommandBar(id="main_copy_bar")
         yield self.compose_bottom_panel(
-            placeholder="Select [1-6], click a card, or type /help, /headers, /simulate, chat, ai...",
-            status_text=" [1-6] Modules  •  Type / for Commands  •  [Ctrl+L] Clear Output  •  [Esc] Exit",
+            placeholder="Seleccioná [1-6], clickeá una tarjeta o escribí /help, /headers, /simulate...",
+            status_text=" [1-6] Módulos  •  Escribí / para comandos  •  [Ctrl+L] Limpiar  •  [Esc] Salir",
             input_id="main_input",
             status_id="main_status",
         )
@@ -133,11 +224,15 @@ class MainScreen(BaseTUIScreen):
     def on_mount(self) -> None:
         self.query_one(Input).focus()
         log = self.query_one(RichLog)
-        log.write(format_system_event("Ready. Output and container logs will appear here."))
+        log.write(
+            format_system_event("Listo. La salida y los logs de contenedores aparecerán aquí.")
+        )
 
     def action_clear_log(self) -> None:
         """Clear only the isolated output log block."""
         self.query_one(RichLog).clear()
+        self.query_one("#main_copy_bar", CopyCommandBar).clear_command()
+        self.query_one("#main_step_loader", TestStepLoader).hide_loader()
 
     def action_open_chat(self) -> None:
         user = getattr(self.app, "current_user", "marcos")
@@ -150,6 +245,7 @@ class MainScreen(BaseTUIScreen):
     def action_run_security(self) -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
+        self._set_log_badge("SECURITY...", COLOR_INFO)
         self.app.call_from_thread(
             status.update, " [•] Running security verification tests against proxy..."
         )
@@ -161,7 +257,8 @@ class MainScreen(BaseTUIScreen):
             h_ok = self.tester.test_security_headers()
             a_ok = self.tester.test_access_control()
             r_ok = self.tester.test_rate_limiting()
-            if h_ok and a_ok and r_ok:
+            ok = h_ok and a_ok and r_ok
+            if ok:
                 self.app.call_from_thread(
                     log.write, format_status_ok("All security checks passed successfully!")
                 )
@@ -169,16 +266,22 @@ class MainScreen(BaseTUIScreen):
                 self.app.call_from_thread(
                     log.write, format_status_err("Some security checks failed.")
                 )
+            self._set_log_badge(
+                "PASSED  •  [Ctrl+L] Clear" if ok else "FAILED  •  [Ctrl+L] Clear",
+                COLOR_SUCCESS if ok else COLOR_ERROR,
+            )
         except Exception as err:
             self.app.call_from_thread(
                 log.write, format_system_event(f"Security check error: {escape(str(err))}")
             )
+            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
 
         self.app.call_from_thread(status.update, " Security tests completed. Ready.")
 
-    def _run_docker_command(self, header: str, args: list[str], color: str) -> None:
-        """Execute a docker compose subcommand and stream its output to the log."""
+    def _run_docker_command(self, header: str, args: list[str], mode: str = "compose") -> None:
+        """Execute a docker compose subcommand and stream its formatted output to the log."""
         log = self.query_one(RichLog)
+        self._set_log_badge("RUNNING...", COLOR_INFO)
         self.app.call_from_thread(log.write, format_section_header(header))
         try:
             res = subprocess.run(
@@ -187,54 +290,164 @@ class MainScreen(BaseTUIScreen):
                 text=True,
                 check=False,
             )
-            output = res.stdout.strip() or res.stderr.strip()
-            for line in output.splitlines():
-                self.app.call_from_thread(log.write, f"[{color}]{escape(line)}[/]")
+            output = "\n".join(part for part in (res.stdout.strip(), res.stderr.strip()) if part)
+            if mode == "ps":
+                formatted = format_container_ps_output(output)
+            elif mode == "audit":
+                formatted = format_nginx_audit_lines(output)
+            else:
+                formatted = format_docker_compose_output(output)
+            for line in formatted:
+                self.app.call_from_thread(log.write, line)
+            self._set_log_badge(
+                "OK  •  [Ctrl+L] Clear" if res.returncode == 0 else "ERROR  •  [Ctrl+L] Clear",
+                COLOR_SUCCESS if res.returncode == 0 else COLOR_ERROR,
+            )
         except Exception as err:
             self.app.call_from_thread(
                 log.write, format_system_event(f"Command error: {escape(str(err))}")
             )
+            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
 
     @work(thread=True)
     def action_view_audit(self) -> None:
         self._run_docker_command(
-            "Recent Nginx Audit Logs (last 10 entries)",
-            ["logs", "--tail=10", "reverse-proxy"],
-            f"dim {COLOR_MUTED}",
+            "Recent Nginx Audit Logs (last 15 entries)",
+            ["logs", "--tail=15", "reverse-proxy"],
+            mode="audit",
         )
 
     @work(thread=True)
     def action_view_containers(self) -> None:
-        self._run_docker_command("Docker Container Status", ["ps"], COLOR_FOREGROUND)
+        self._run_docker_command(
+            "Docker Container Status",
+            ["ps", "--format", "json"],
+            mode="ps",
+        )
+
+    def _on_test_step_start(self, idx: int, total: int, name: str) -> None:
+        """Start the animated loader and buffer lines for an ordered reveal."""
+        self._step_buffer = []
+        self._buffering_step = True
+        self._step_started_at = time.perf_counter()
+        self._safe_ui(self._ui_step_start, idx, total, name)
+
+    def _on_test_step_end(
+        self, idx: int, total: int, _name: str, passed: bool, manual_cmd: str
+    ) -> None:
+        """Ensure a smooth loading beat, then reveal the step output in order."""
+        elapsed = time.perf_counter() - self._step_started_at
+        remaining = 0.35 - elapsed
+        if remaining > 0 and not self._cancel_event.is_set():
+            self._cancel_event.wait(timeout=remaining)
+
+        self._buffering_step = False
+        buffered = list(self._step_buffer)
+        self._step_buffer = []
+
+        if not self.is_mounted or self._cancel_event.is_set():
+            return
+
+        self._safe_ui(self._ui_step_finish, passed)
+        non_empty = [line for line in buffered if line.strip()]
+        stagger = min(0.022, 0.24 / max(len(non_empty), 1))
+        for line in buffered:
+            if not self.is_mounted or self._cancel_event.is_set():
+                return
+            self._safe_ui(self._ui_write_log, format_log_line(line))
+            if line.strip() and stagger > 0:
+                self._cancel_event.wait(timeout=stagger)
+
+        if manual_cmd and self.is_mounted and not self._cancel_event.is_set():
+            self._safe_ui(self._ui_set_copy_cmd, manual_cmd)
+
+    def _wait_for_next_step(self, current_idx: int, total: int, next_name: str) -> bool:
+        """Pause the test suite worker until the user presses Enter or cancels."""
+        with self._step_lock:
+            if not self.is_mounted or self._step_cancelled or self._cancel_event.is_set():
+                return False
+            self._step_event.clear()
+            self._waiting_for_step = True
+
+        self._safe_ui(
+            self._ui_write_log,
+            f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
+            f"Presioná [Enter] para continuar a {current_idx + 1}/{total}: {escape(next_name)} "
+            f"(o 'q' para cancelar)[/]",
+        )
+        self._set_log_badge(
+            f"PAUSADO ({current_idx}/{total})  •  [Enter] Avanzar",
+            COLOR_WARNING,
+        )
+        self._safe_ui(
+            self._ui_set_status,
+            f" ⏸ Presioná [Enter] para seguir ({current_idx + 1}/{total}: {next_name})  •  [q] Cancelar",
+        )
+        self._safe_ui(self._ui_focus_input)
+        self._step_event.wait()
+        with self._step_lock:
+            self._waiting_for_step = False
+            return not (self._step_cancelled or self._cancel_event.is_set())
 
     @work(thread=True)
     def action_run_tests(self) -> None:
-        log = self.query_one(RichLog)
-        status = self.query_one("#main_status", Label)
-        self.app.call_from_thread(status.update, " [•] Running full end-to-end proxy test suite...")
-        self.app.call_from_thread(
-            log.write, format_section_header("Running 7 End-to-End Proxy Verification Tests")
+        with self._step_lock:
+            if self._tests_running:
+                return
+            self._tests_running = True
+            self._step_cancelled = False
+            self._cancel_event.clear()
+
+        self._set_log_badge("TEST 1/7...", COLOR_INFO)
+        self._safe_ui(self._ui_set_status, " [•] Running 7 end-to-end tests step-by-step...")
+        self._safe_ui(
+            self._ui_write_log,
+            format_section_header("Running 7 End-to-End Proxy Verification Tests"),
         )
 
         try:
-            all_ok = self.tester.run_all()
-            if all_ok:
-                self.app.call_from_thread(
-                    log.write, format_status_ok("All 7 verification tests passed!")
-                )
-            else:
-                self.app.call_from_thread(log.write, format_status_err("Some tests failed."))
-        except Exception as err:
-            self.app.call_from_thread(
-                log.write, format_system_event(f"Test suite error: {escape(str(err))}")
+            all_ok = self.tester.run_all(
+                step_wait=self._wait_for_next_step,
+                on_step_start=self._on_test_step_start,
+                on_step_end=self._on_test_step_end,
             )
+            if not self.is_mounted:
+                return
+            if self._step_cancelled or self._cancel_event.is_set():
+                self._set_log_badge("CANCELLED  •  [Ctrl+L] Clear", COLOR_WARNING)
+                self._safe_ui(self._ui_hide_loader)
+            else:
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_ok("All 7 verification tests passed!")
+                    if all_ok
+                    else format_status_err("Some tests failed."),
+                )
+                self._set_log_badge(
+                    "7/7 PASSED  •  [Ctrl+L] Clear" if all_ok else "FAILED  •  [Ctrl+L] Clear",
+                    COLOR_SUCCESS if all_ok else COLOR_ERROR,
+                )
+        except Exception as err:
+            self._safe_ui(
+                self._ui_write_log,
+                format_system_event(f"Test suite error: {escape(str(err))}"),
+            )
+            self._safe_ui(self._ui_hide_loader)
+            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
+        finally:
+            with self._step_lock:
+                self._tests_running = False
+                self._waiting_for_step = False
+                self._buffering_step = False
+                self._step_buffer = []
 
-        self.app.call_from_thread(status.update, " Tests completed. Ready.")
+        self._safe_ui(self._ui_set_status, " Tests completed. Ready.")
 
     @work(thread=True)
     def action_inspect_headers(self, country: str = "AR") -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
+        self._set_log_badge("HEADERS...", COLOR_INFO)
         self.app.call_from_thread(status.update, " [•] Inspecting live proxy & upstream headers...")
         self.app.call_from_thread(
             log.write, format_section_header("Live Reverse Proxy Header Inspector")
@@ -242,23 +455,29 @@ class MainScreen(BaseTUIScreen):
         try:
             ok, lines = self.tester.inspect_proxy_headers(country=country)
             for line in lines:
-                self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+                self.app.call_from_thread(log.write, format_log_line(line))
             if ok:
                 self.app.call_from_thread(
                     log.write, format_status_ok("Proxy header inspection complete.")
                 )
             else:
                 self.app.call_from_thread(log.write, format_status_err("Header inspection failed."))
+            self._set_log_badge(
+                "OK  •  [Ctrl+L] Clear" if ok else "ERROR  •  [Ctrl+L] Clear",
+                COLOR_SUCCESS if ok else COLOR_ERROR,
+            )
         except Exception as err:
             self.app.call_from_thread(
                 log.write, format_system_event(f"Inspection error: {escape(str(err))}")
             )
+            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
         self.app.call_from_thread(status.update, " Header inspection completed. Ready.")
 
     @work(thread=True)
     def action_simulate_attack(self, mode: str = "all", country: str = "KP") -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
+        self._set_log_badge(f"SIMULATE ({mode.upper()})...", COLOR_INFO)
         self.app.call_from_thread(status.update, f" [•] Running attack simulation ({mode})...")
         self.app.call_from_thread(
             log.write, format_section_header(f"Interactive Attack Simulator ({mode.upper()})")
@@ -266,7 +485,7 @@ class MainScreen(BaseTUIScreen):
         try:
             ok, lines = self.tester.simulate_attack(mode=mode, country=country)
             for line in lines:
-                self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+                self.app.call_from_thread(log.write, format_log_line(line))
             if ok:
                 self.app.call_from_thread(
                     log.write,
@@ -276,17 +495,51 @@ class MainScreen(BaseTUIScreen):
                 self.app.call_from_thread(
                     log.write, format_status_err("Simulation finished with warnings/errors.")
                 )
+            self._set_log_badge(
+                "OK  •  [Ctrl+L] Clear" if ok else "WARNING  •  [Ctrl+L] Clear",
+                COLOR_SUCCESS if ok else COLOR_ERROR,
+            )
         except Exception as err:
             self.app.call_from_thread(
                 log.write, format_system_event(f"Simulation error: {escape(str(err))}")
             )
+            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
         self.app.call_from_thread(status.update, " Attack simulation completed. Ready.")
 
+    def on_unmount(self) -> None:
+        self._cancel_pending_step()
+
     def action_exit_app(self) -> None:
+        self._cancel_pending_step()
         self.app.exit()
+
+    def on_key(self, event: events.Key) -> None:
+        """Allow Enter to advance paused tests even if Input lost focus."""
+        if (
+            self._waiting_for_step
+            and event.key == "enter"
+            and not isinstance(self.app.focused, Input)
+        ):
+            self._step_event.set()
+            event.stop()
+            return
+        super().on_key(event)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         raw_text = event.value.strip()
+        if self._waiting_for_step:
+            event.input.value = ""
+            if raw_text.lower() in ("q", "quit", "cancel", "/cancel", "exit", "stop"):
+                self._cancel_pending_step()
+            else:
+                self._step_event.set()
+            return
+
+        if self._tests_running and raw_text.lower() in ("q", "quit", "cancel", "/cancel", "stop"):
+            event.input.value = ""
+            self._cancel_pending_step()
+            return
+
         if not raw_text:
             return
 

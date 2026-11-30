@@ -26,64 +26,64 @@ class ProxyTester:
     def _emit(self, message: str = "") -> None:
         """Send formatted output either to custom sink (TUI) or stdout (CLI)."""
         if self._output is not None:
-            self._output(_ANSI_RE.sub("", message))
+            cleaned = _ANSI_RE.sub("", message)
+            for line in cleaned.splitlines():
+                self._output(line)
         else:
             print(message)
 
     def test_http_redirect(self) -> bool:
         """Tests that insecure HTTP traffic is redirected with 301 to HTTPS."""
-        print(Colors.header("Test 1: HTTP -> HTTPS Redirection (Port 80)"))
+        self._emit(Colors.header("Redirección HTTP -> HTTPS (Puerto 80)"))
         target = f"{self.config.http_url}/api/chat/health"
-        print(Colors.info(f"Sending HEAD request to {target} (allow_redirects=False)..."))
+        self._emit(Colors.info(f"Enviando HEAD a {target} (sin seguir redirecciones)..."))
 
         res = self.client.head("/api/chat/health", use_http=True, allow_redirects=False, timeout=5)
         if res is None:
-            print(Colors.err("Connection failed."))
+            self._emit(Colors.err("Error de conexión."))
             return False
 
-        print(f"Status Code: {Colors.BOLD}{res.status_code}{Colors.RESET}")
-        location = res.headers.get("Location", "None")
-        print(f"Location Header: {location}")
+        self._emit(f"Código de estado: {Colors.BOLD}{res.status_code}{Colors.RESET}")
+        location = res.headers.get("Location", "Ninguno")
+        self._emit(f"Cabecera Location: {location}")
 
         if res.status_code == 301 and location.startswith("https://"):
-            print(
-                Colors.ok("HTTP to HTTPS redirection working as expected (301 Moved Permanently).")
-            )
+            self._emit(Colors.ok("Redirección HTTP a HTTPS activa (301 Moved Permanently)."))
             return True
 
-        print(Colors.err(f"Unexpected response code {res.status_code}."))
+        self._emit(Colors.err(f"Código de respuesta inesperado: {res.status_code}."))
         return False
 
     def test_gateway_root(self) -> bool:
         """Tests gateway root overview endpoint."""
-        print(Colors.header("Test 2: Gateway Root Endpoint (Port 443)"))
+        self._emit(Colors.header("Endpoint Raíz del Gateway (Puerto 443)"))
         target = f"{self.config.https_url}/"
-        print(Colors.info(f"Sending GET request to {target}..."))
+        self._emit(Colors.info(f"Enviando GET a {target}..."))
 
         start = time.perf_counter()
         res = self.client.get("/", timeout=5)
         latency = round((time.perf_counter() - start) * 1000, 2)
 
         if res is None:
-            print(Colors.err("Gateway connection failed."))
+            self._emit(Colors.err("No se pudo conectar con el Gateway."))
             return False
 
-        print(f"Status: {Colors.BOLD}{res.status_code}{Colors.RESET} ({latency} ms)")
-        print(f"Response: {res.text.strip()}")
+        self._emit(f"Estado: {Colors.BOLD}{res.status_code}{Colors.RESET} ({latency} ms)")
+        self._emit(f"Respuesta: {res.text.strip()}")
 
         if res.status_code == 200:
-            print(Colors.ok("Gateway status endpoint reachable via HTTPS."))
+            self._emit(Colors.ok("Gateway accesible correctamente por HTTPS."))
             return True
         return False
 
     def test_chat_service(self) -> bool:
         """Executes full Chat microservice workflow through the Reverse Proxy."""
-        print(Colors.header("Test 3: Chat Service Workflow via /api/chat/"))
+        self._emit(Colors.header("Flujo del Microservicio de Chat (/api/chat/)"))
 
         # 1. User Registration
-        print(
+        self._emit(
             Colors.info(
-                f"1. Registering test users at {self.config.https_url}/api/chat/auth/register..."
+                f"1. Registrando usuarios de prueba en {self.config.https_url}/api/chat/auth/register..."
             )
         )
         r1 = self.client.post(
@@ -98,61 +98,61 @@ class ProxyTester:
         )
         u_res = self.client.get("/api/chat/users", timeout=5)
         if r1 is None or r2 is None or u_res is None:
-            print(Colors.err("User registration error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error registrando usuarios: sin respuesta del proxy."))
             return False
 
         if u_res.status_code == 200:
             total_u = self.client.safe_json(u_res).get("total_users", 0)
-            print(Colors.ok(f"Users registered and verified ({total_u} active users)."))
+            self._emit(Colors.ok(f"Usuarios registrados y verificados ({total_u} activos)."))
         else:
-            print(Colors.warn("User listing returned non-200 status."))
+            self._emit(Colors.warn("El listado de usuarios devolvió un código distinto de 200."))
 
         # 2. Health Check
-        print(Colors.info(f"2. Checking Chat Health: {self.config.https_url}/api/chat/health"))
+        self._emit(
+            Colors.info(f"2. Verificando salud del chat: {self.config.https_url}/api/chat/health")
+        )
         h_res = self.client.get("/api/chat/health", timeout=5)
         if h_res is None:
-            print(Colors.err("Failed to reach chat service."))
+            self._emit(Colors.err("No se pudo alcanzar chat-service."))
             return False
         if h_res.status_code != 200:
-            print(Colors.err(f"Chat health check failed: {h_res.status_code}"))
+            self._emit(Colors.err(f"Falló el health check de chat: HTTP {h_res.status_code}"))
             return False
-        print(Colors.ok("Chat service reports healthy."))
+        self._emit(Colors.ok("chat-service responde saludable (200 OK)."))
 
         # 3. Create Conversation
-        payload = {"title": "CLI Integration Test", "participants": ["marcos", "profe"]}
-        print(
-            Colors.info(
-                f"3. Creating conversation: POST {self.config.https_url}/api/chat/conversations"
-            )
+        payload = {"title": "Prueba Integración CLI", "participants": ["marcos", "profe"]}
+        self._emit(
+            Colors.info(f"3. Creando sala: POST {self.config.https_url}/api/chat/conversations")
         )
         c_res = self.client.post("/api/chat/conversations", payload, timeout=5)
         if c_res is None:
-            print(Colors.err("Create conversation error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error creando sala: sin respuesta del proxy."))
             return False
         if c_res.status_code != 201:
-            print(Colors.err(f"Failed to create conversation: {c_res.text}"))
+            self._emit(Colors.err(f"No se pudo crear la sala: {c_res.text}"))
             return False
         c_data = self.client.safe_json(c_res)
         conv_id = c_data["conversation_id"]
-        print(
+        self._emit(
             Colors.ok(
-                f"Conversation #{conv_id} created. Forwarded Proto: {c_data.get('proxy_metadata', {}).get('forwarded_proto')}"
+                f"Sala #{conv_id} creada. Protocolo reenviado: {c_data.get('proxy_metadata', {}).get('forwarded_proto')}"
             )
         )
 
         # 4. Post Message
         msg_endpoint = f"/api/chat/conversations/{conv_id}/messages"
-        msg_payload = {"sender": "marcos", "content": "Message sent via CLI proxy test"}
-        print(Colors.info(f"4. Posting message: POST {self.config.https_url}{msg_endpoint}"))
+        msg_payload = {"sender": "marcos", "content": "Mensaje enviado desde la suite de pruebas"}
+        self._emit(Colors.info(f"4. Enviando mensaje: POST {self.config.https_url}{msg_endpoint}"))
         m_res = self.client.post(msg_endpoint, msg_payload, timeout=5)
         if m_res is None or m_res.status_code != 201:
-            detail = m_res.text if m_res is not None else "no response"
-            print(Colors.err(f"Failed to post message: {detail}"))
+            detail = m_res.text if m_res is not None else "sin respuesta"
+            self._emit(Colors.err(f"Error enviando mensaje: {detail}"))
             return False
-        print(Colors.ok("Chat message persisted to SQLite via proxy."))
+        self._emit(Colors.ok("Mensaje persistido en SQLite a través del proxy."))
 
         # 5. Execute Directive
-        print(Colors.info("5. Testing directive /members (should not persist as message)"))
+        self._emit(Colors.info("5. Probando directiva /members (no debe guardarse como mensaje)"))
         d_res = self.client.post(
             msg_endpoint, {"sender": "marcos", "content": "/members"}, timeout=5
         )
@@ -163,91 +163,93 @@ class ProxyTester:
             and d_data.get("type") == "system_directive"
         ):
             members = [m["username"] for m in d_data.get("members", [])]
-            print(Colors.ok(f"Directive executed. Participants: {members}"))
+            self._emit(Colors.ok(f"Directiva ejecutada. Participantes: {members}"))
         else:
-            print(Colors.err("Directive execution failed."))
+            self._emit(Colors.err("Falló la ejecución de la directiva."))
             return False
 
         # 6. Fetch Messages
-        print(Colors.info(f"6. Fetching messages: GET {self.config.https_url}{msg_endpoint}"))
+        self._emit(
+            Colors.info(f"6. Consultando historial: GET {self.config.https_url}{msg_endpoint}")
+        )
         list_res = self.client.get(msg_endpoint, timeout=5)
         if list_res is None or list_res.status_code != 200:
-            print(Colors.err("Get messages error."))
+            self._emit(Colors.err("Error al obtener mensajes."))
             return False
         msgs = self.client.safe_json(list_res).get("messages", [])
-        print(Colors.ok(f"Retrieved {len(msgs)} persistent messages (system directives excluded)."))
+        self._emit(
+            Colors.ok(f"Se recuperaron {len(msgs)} mensajes persistentes (directivas excluidas).")
+        )
 
-        print(Colors.ok("Full Chat Service workflow passed through Reverse Proxy."))
+        self._emit(Colors.ok("Flujo completo de chat-service verificado vía Proxy Reverso."))
         return True
 
-    def test_ai_service(self, prompt: str = "Explain reverse proxy in 1 sentence") -> bool:
+    def test_ai_service(self, prompt: str = "Explicá qué es un proxy reverso en 1 frase") -> bool:
         """Executes AI generation through the Reverse Proxy."""
-        print(Colors.header("Test 4: AI Service Completion via /api/ai/"))
+        self._emit(Colors.header("Microservicio de IA (/api/ai/)"))
 
         # 1. Health & Info
-        print(
-            Colors.info(
-                f"Checking AI service configuration: GET {self.config.https_url}/api/ai/info"
-            )
+        self._emit(
+            Colors.info(f"Consultando configuración de IA: GET {self.config.https_url}/api/ai/info")
         )
         i_res = self.client.get("/api/ai/info", timeout=5)
         if i_res is None:
-            print(Colors.err("Failed to reach AI service."))
+            self._emit(Colors.err("No se pudo alcanzar ai-service."))
             return False
         if i_res.status_code == 200:
             cfg = self.client.safe_json(i_res).get("configuration", {})
-            print(
-                f"Provider: {Colors.BOLD}{cfg.get('provider')}{Colors.RESET} | "
-                f"Model: {Colors.BOLD}{cfg.get('default_model')}{Colors.RESET} | "
+            self._emit(
+                f"Proveedor: {Colors.BOLD}{cfg.get('provider')}{Colors.RESET} | "
+                f"Modelo: {Colors.BOLD}{cfg.get('default_model')}{Colors.RESET} | "
                 f"API Key: {cfg.get('api_key_configured')}"
             )
         else:
-            print(Colors.warn("Could not retrieve AI configuration info."))
+            self._emit(Colors.warn("No se pudo obtener la configuración de ai-service."))
 
         # 2. Generation Request
-        print(Colors.info(f"Sending prompt to AI via proxy: '{prompt}'"))
+        self._emit(Colors.info(f"Enviando consulta a la IA vía proxy: '{prompt}'"))
         start = time.perf_counter()
         res = self.client.post("/api/ai/generate", {"prompt": prompt}, timeout=30)
         elapsed = round((time.perf_counter() - start) * 1000, 2)
 
         if res is None:
-            print(Colors.err("AI generation request error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error consultando a la IA: sin respuesta del proxy."))
             return False
         if res.status_code != 200:
-            print(Colors.err(f"AI generation failed: HTTP {res.status_code} - {res.text}"))
+            self._emit(Colors.err(f"Error en generación IA: HTTP {res.status_code} - {res.text}"))
             return False
 
         data = self.client.safe_json(res)
         resp = data.get("response", {})
         reply = resp.get("reply", "").strip()
         is_fallback = resp.get("is_fallback", False)
-        model = resp.get("model", "unknown")
+        model = resp.get("model", "desconocido")
         latency = resp.get("latency_ms", elapsed)
 
-        print(f"\n{Colors.BOLD}Model:{Colors.RESET} {model}")
-        print(f"{Colors.BOLD}Latency:{Colors.RESET} {latency} ms (Roundtrip: {elapsed} ms)")
-        print(
-            f"{Colors.BOLD}Mode:{Colors.RESET} {'Fallback/Simulated' if is_fallback else 'Online Provider'}"
+        self._emit(f"\n{Colors.BOLD}Modelo:{Colors.RESET} {model}")
+        self._emit(f"{Colors.BOLD}Latencia:{Colors.RESET} {latency} ms (Total: {elapsed} ms)")
+        self._emit(
+            f"{Colors.BOLD}Modo:{Colors.RESET} {'Fallback / Offline' if is_fallback else 'Proveedor online'}"
         )
-        print(f"\n{Colors.BOLD}AI Response:{Colors.RESET}\n{reply}\n")
+        self._emit(f"\n{Colors.BOLD}Respuesta IA:{Colors.RESET}\n{reply}\n")
 
-        print(Colors.ok("AI request successfully routed through Reverse Proxy."))
+        self._emit(Colors.ok("Consulta de IA enrutada correctamente a través del Proxy Reverso."))
         return True
 
     def test_security_headers(self) -> bool:
         """Verifies OWASP security headers and server version masking on HTTPS."""
-        print(Colors.header("Test 5: Nginx Security Headers & Version Masking"))
+        self._emit(Colors.header("Cabeceras de Seguridad y Ocultamiento de Versión"))
         res = self.client.get("/", timeout=5)
         if res is None:
-            print(Colors.err("Security header check failed: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error verificando cabeceras: sin respuesta del proxy."))
             return False
 
         headers = res.headers
         server_header = headers.get("Server", "")
         if "/" in server_header:
-            print(Colors.err(f"Server header exposes version: '{server_header}'"))
+            self._emit(Colors.err(f"La cabecera Server expone la versión: '{server_header}'"))
             return False
-        print(Colors.ok(f"Server header masked properly: '{server_header}'"))
+        self._emit(Colors.ok(f"Cabecera Server ocultada correctamente: '{server_header}'"))
 
         expected_headers = [
             ("X-Frame-Options", "SAMEORIGIN"),
@@ -257,59 +259,59 @@ class ProxyTester:
         for h_name, expected_val in expected_headers:
             actual = headers.get(h_name)
             if not actual or expected_val not in actual:
-                print(Colors.err(f"Missing or invalid security header: {h_name}"))
+                self._emit(Colors.err(f"Cabecera de seguridad faltante o inválida: {h_name}"))
                 return False
-            print(Colors.ok(f"Security header verified: {h_name}: {actual}"))
+            self._emit(Colors.ok(f"Cabecera verificada: {h_name}: {actual}"))
 
         return True
 
     def test_access_control(self) -> bool:
         """Verifies Perimeter Geo-blocking and IP Blacklisting return 403 Forbidden."""
-        print(Colors.header("Test 6: Perimeter Access Control (GeoIP & IP Blocking)"))
+        self._emit(Colors.header("Control de Acceso Perimetral (GeoIP y Lista Negra de IP)"))
 
         # 1. Geo-blocking with simulated sanctioned country
-        print(Colors.info("1. Testing Geo-blocking with X-Country-Code: BLOCKED"))
+        self._emit(Colors.info("1. Probando bloqueo geográfico con X-Country-Code: BLOCKED"))
         res_geo = self.client.get(
             "/api/chat/health", headers={"X-Country-Code": "BLOCKED"}, timeout=5
         )
         if res_geo is None:
-            print(Colors.err("Geo-blocking request error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error en prueba GeoIP: sin respuesta del proxy."))
             return False
         if res_geo.status_code != 403:
-            print(Colors.err(f"Expected 403 Forbidden, got {res_geo.status_code}"))
+            self._emit(Colors.err(f"Se esperaba 403 Forbidden, se recibió {res_geo.status_code}"))
             return False
-        print(Colors.ok("Geo-blocked request rejected with HTTP 403 Forbidden by Nginx."))
+        self._emit(Colors.ok("Solicitud bloqueada por país rechazada con HTTP 403 por Nginx."))
 
         # 2. IP Blocking simulation
-        print(Colors.info("2. Testing IP Blacklist policy with X-Simulate-Blocked-IP: 1"))
+        self._emit(Colors.info("2. Probando bloqueo de IP con X-Simulate-Blocked-IP: 1"))
         res_ip = self.client.get(
             "/api/ai/health", headers={"X-Simulate-Blocked-IP": "1"}, timeout=5
         )
         if res_ip is None:
-            print(Colors.err("IP-blocking request error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error en prueba de IP bloqueada: sin respuesta del proxy."))
             return False
         if res_ip.status_code != 403:
-            print(Colors.err(f"Expected 403 Forbidden, got {res_ip.status_code}"))
+            self._emit(Colors.err(f"Se esperaba 403 Forbidden, se recibió {res_ip.status_code}"))
             return False
-        print(Colors.ok("IP-restricted request rejected with HTTP 403 Forbidden by Nginx."))
+        self._emit(Colors.ok("Solicitud desde IP restringida rechazada con HTTP 403 por Nginx."))
 
         # 3. Legitimate request with allowed country code
-        print(Colors.info("3. Testing legitimate request with X-Country-Code: AR"))
+        self._emit(Colors.info("3. Probando solicitud legítima con X-Country-Code: AR"))
         res_ok = self.client.get("/api/chat/health", headers={"X-Country-Code": "AR"}, timeout=5)
         if res_ok is None:
-            print(Colors.err("Legitimate request error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error en solicitud legítima: sin respuesta del proxy."))
             return False
         if res_ok.status_code != 200:
-            print(Colors.err(f"Legitimate request failed with status {res_ok.status_code}"))
+            self._emit(Colors.err(f"La solicitud legítima falló con HTTP {res_ok.status_code}"))
             return False
-        print(Colors.ok("Legitimate request allowed through reverse proxy (HTTP 200)."))
+        self._emit(Colors.ok("Solicitud legítima permitida a través del proxy (HTTP 200)."))
         return True
 
     def test_rate_limiting(self) -> bool:
         """Verifies Nginx Rate Limiting returns HTTP 429 Too Many Requests under burst."""
-        print(Colors.header("Test 7: Nginx Rate Limiting (limit_req & HTTP 429)"))
+        self._emit(Colors.header("Rate Limiting en Nginx (limit_req y HTTP 429)"))
         target = f"{self.config.https_url}/api/ai/health"
-        print(Colors.info(f"Firing concurrent burst of 25 requests to {target}..."))
+        self._emit(Colors.info(f"Disparando ráfaga concurrente de 25 solicitudes a {target}..."))
 
         with ThreadPoolExecutor(max_workers=10) as pool:
             responses = list(
@@ -318,20 +320,21 @@ class ProxyTester:
 
         status_codes = [r.status_code for r in responses if r is not None]
         if not status_codes:
-            print(Colors.err("Rate limiting request error: unable to reach reverse proxy."))
+            self._emit(Colors.err("Error en prueba de rate limiting: sin respuesta del proxy."))
             return False
 
         count_200 = status_codes.count(200)
         count_429 = status_codes.count(429)
-        print(
-            f"Results: {Colors.GREEN}{count_200} allowed (200){Colors.RESET}, {Colors.YELLOW}{count_429} rate-limited (429){Colors.RESET}"
+        self._emit(
+            f"Resultados: {Colors.GREEN}{count_200} permitidas (200){Colors.RESET}, "
+            f"{Colors.YELLOW}{count_429} limitadas (429){Colors.RESET}"
         )
 
         if count_429 == 0:
-            print(Colors.err("Rate limiting did not trigger any 429 responses."))
+            self._emit(Colors.err("El rate limiting no disparó ninguna respuesta 429."))
             return False
 
-        print(Colors.ok("Rate limiting successfully throttled traffic with HTTP 429."))
+        self._emit(Colors.ok("Rate limiting activado correctamente con respuestas HTTP 429."))
         return True
 
     def _probe_tls(self) -> str:
@@ -357,7 +360,8 @@ class ProxyTester:
 
     def check_health(self) -> tuple[bool, list[str]]:
         """Check Gateway, chat-service, and ai-service health in parallel through Nginx."""
-        self._emit(Colors.header("Live Health & Fault Isolation Check"))
+        if self._output is None:
+            self._emit(Colors.header("Live Health & Fault Isolation Check"))
         targets = [
             ("Gateway (Nginx)", "/"),
             ("chat-service", "/api/chat/health"),
@@ -411,19 +415,22 @@ class ProxyTester:
 
     def inspect_proxy_headers(self, country: str = "AR") -> tuple[bool, list[str]]:
         """Inspects and compares Client -> Nginx -> Upstream headers across both services."""
-        self._emit(Colors.header("Live Reverse Proxy Header Inspector"))
+        if self._output is None:
+            self._emit(Colors.header("Live Reverse Proxy Header Inspector"))
         req_headers = {"X-Country-Code": country.upper()}
         chat_res = self.client.get("/api/chat/users", headers=req_headers, timeout=5)
         ai_res = self.client.get("/api/ai/info", headers=req_headers, timeout=5)
 
         if chat_res is None or ai_res is None:
             msg = "Unable to reach Reverse Proxy or upstream services."
-            self._emit(Colors.err(msg))
+            if self._output is None:
+                self._emit(Colors.err(msg))
             return False, [msg]
 
         if chat_res.status_code != 200 or ai_res.status_code != 200:
             msg = f"Unexpected status codes (chat={chat_res.status_code}, ai={ai_res.status_code})."
-            self._emit(Colors.err(msg))
+            if self._output is None:
+                self._emit(Colors.err(msg))
             return False, [msg]
 
         gw_headers = chat_res.headers
@@ -462,7 +469,8 @@ class ProxyTester:
         clean_mode = mode.strip().lower() or "all"
         if clean_mode not in ("geo", "ip", "ddos", "payload", "all"):
             msg = f"Unknown simulation mode '{mode}'. Use: geo, ip, ddos, payload, or all."
-            self._emit(Colors.err(msg))
+            if self._output is None:
+                self._emit(Colors.err(msg))
             return False, [msg]
 
         lines: list[str] = []
@@ -470,7 +478,7 @@ class ProxyTester:
 
         if clean_mode in ("geo", "all"):
             code = country.strip().upper() or "KP"
-            self._emit(Colors.header(f"Simulation: GeoIP Filter (X-Country-Code: {code})"))
+            lines.append(f"─── Simulation: GeoIP Filter (X-Country-Code: {code}) ───")
             res_geo = self.client.get(
                 "/api/chat/health", headers={"X-Country-Code": code}, timeout=5
             )
@@ -491,7 +499,7 @@ class ProxyTester:
                 lines.append(f"        Response: {res_geo.text.strip()}")
 
         if clean_mode in ("ip", "all"):
-            self._emit(Colors.header("Simulation: IP Blacklist (X-Simulate-Blocked-IP: 1)"))
+            lines.append("─── Simulation: IP Blacklist (X-Simulate-Blocked-IP: 1) ───")
             res_ip = self.client.get(
                 "/api/ai/health", headers={"X-Simulate-Blocked-IP": "1"}, timeout=5
             )
@@ -510,8 +518,8 @@ class ProxyTester:
                 lines.append(f"           Response: {res_ip.text.strip()}")
 
         if clean_mode in ("ddos", "all"):
-            self._emit(
-                Colors.header("Simulation: DDoS Burst (25 concurrent requests -> /api/ai/health)")
+            lines.append(
+                "─── Simulation: DDoS Burst (25 concurrent requests -> /api/ai/health) ───"
             )
             with ThreadPoolExecutor(max_workers=10) as pool:
                 responses = list(
@@ -534,7 +542,7 @@ class ProxyTester:
                     lines.append(f"             429 Payload: {sample_429}")
 
         if clean_mode in ("payload", "all"):
-            self._emit(Colors.header("Simulation: Oversized Payload (>5MB -> HTTP 413)"))
+            lines.append("─── Simulation: Oversized Payload (>5MB -> HTTP 413) ───")
             oversized_body = b"A" * (5 * 1024 * 1024 + 1024)
             res_big = self.client.post_raw(
                 "/api/chat/auth/register",
@@ -568,41 +576,97 @@ class ProxyTester:
         r_ok = self.test_rate_limiting()
         return h_ok and a_ok and r_ok
 
-    def run_all(self) -> bool:
-        """Runs the entire suite of verification tests."""
-        print(
-            f"\n{Colors.BOLD}{Colors.MAGENTA}========================================{Colors.RESET}"
-        )
-        print(
-            f"{Colors.BOLD}{Colors.MAGENTA}  Starting Reverse Proxy End-to-End Suite {Colors.RESET}"
-        )
-        print(
-            f"{Colors.BOLD}{Colors.MAGENTA}========================================{Colors.RESET}"
-        )
-        print(f"Target Proxy HTTPS URL: {Colors.CYAN}{self.config.https_url}{Colors.RESET}")
-        print(f"Target Proxy HTTP URL:  {Colors.CYAN}{self.config.http_url}{Colors.RESET}")
+    def run_all(
+        self,
+        step_wait: Callable[[int, int, str], bool] | None = None,
+        on_step_start: Callable[[int, int, str], None] | None = None,
+        on_step_end: Callable[[int, int, str, bool, str], None] | None = None,
+    ) -> bool:
+        """Runs the entire suite of verification tests, with optional step hooks."""
+        if on_step_start is None:
+            self._emit(
+                f"Target Proxy HTTPS URL: {Colors.CYAN}{self.config.https_url}{Colors.RESET}"
+            )
+            self._emit(f"Target Proxy HTTP URL:  {Colors.CYAN}{self.config.http_url}{Colors.RESET}")
 
-        results: list[tuple[str, bool]] = [
-            ("HTTP -> HTTPS Redirection", self.test_http_redirect()),
-            ("Gateway Root Endpoint", self.test_gateway_root()),
-            ("Chat Service Workflow", self.test_chat_service()),
-            ("AI Completion Service", self.test_ai_service()),
-            ("Security Headers & Masking", self.test_security_headers()),
-            ("Perimeter Access Control", self.test_access_control()),
-            ("Rate Limiting (429)", self.test_rate_limiting()),
+        steps: list[tuple[str, Callable[[], bool], str]] = [
+            (
+                "Redirección HTTP -> HTTPS (301)",
+                self.test_http_redirect,
+                f"curl -i {self.config.http_url}/api/chat/health",
+            ),
+            (
+                "Endpoint Raíz del Gateway (HTTPS)",
+                self.test_gateway_root,
+                f"curl -k -i {self.config.full_https_url}/",
+            ),
+            (
+                "Flujo de Chat (/api/chat/)",
+                self.test_chat_service,
+                f'curl -k -H "X-Country-Code: AR" {self.config.full_https_url}/api/chat/users',
+            ),
+            (
+                "Microservicio de IA (/api/ai/)",
+                self.test_ai_service,
+                f"curl -k -X POST {self.config.full_https_url}/api/ai/generate "
+                '-H "Content-Type: application/json" -d \'{"prompt":"Que es un reverse proxy?"}\'',
+            ),
+            (
+                "Cabeceras de Seguridad y Hardening",
+                self.test_security_headers,
+                f"curl -k -I {self.config.full_https_url}/",
+            ),
+            (
+                "Control de Acceso Perimetral (403)",
+                self.test_access_control,
+                f'curl -k -i -H "X-Country-Code: KP" {self.config.full_https_url}/api/chat/health',
+            ),
+            (
+                "Rate Limiting (429)",
+                self.test_rate_limiting,
+                f'seq 1 20 | xargs -P10 -I{{}} curl -sk -o /dev/null -w "%{{http_code}}\\n" '
+                f"{self.config.full_https_url}/api/ai/health | sort | uniq -c",
+            ),
         ]
+        total = len(steps)
+        results: list[tuple[str, bool]] = []
+        aborted = False
 
-        print(Colors.header("Test Results Summary"))
-        all_passed = True
+        for idx, (name, fn, manual_cmd) in enumerate(steps, start=1):
+            if on_step_start is not None:
+                on_step_start(idx, total, name)
+            self._emit(f"\n[{idx}/{total}] {name}")
+            passed = fn()
+            if on_step_end is not None:
+                on_step_end(idx, total, name, passed, manual_cmd)
+            else:
+                self._emit(f"Probar manual: {manual_cmd}")
+            results.append((name, passed))
+
+            if step_wait is not None and idx < total:
+                next_name = steps[idx][0]
+                if not step_wait(idx, total, next_name):
+                    aborted = True
+                    self._emit(
+                        Colors.warn(
+                            f"Ejecución detenida por el usuario tras el paso {idx}/{total}."
+                        )
+                    )
+                    break
+
+        self._emit(Colors.header("Resumen de Resultados"))
+        all_passed = not aborted
         for name, passed in results:
-            badge = Colors.ok("PASSED") if passed else Colors.err("FAILED")
-            print(f"  {name:<30} {badge}")
+            badge = Colors.ok("APROBADO") if passed else Colors.err("FALLÓ")
+            self._emit(f"  {name:<36} {badge}")
             if not passed:
                 all_passed = False
 
-        print(f"\n{Colors.BOLD}{'=' * 40}{Colors.RESET}")
-        if all_passed:
-            print(Colors.ok("All end-to-end proxy verification tests passed!"))
+        self._emit(f"\n{Colors.BOLD}{'=' * 40}{Colors.RESET}")
+        if aborted:
+            self._emit(Colors.warn(f"Suite cancelada ({len(results)}/{total} ejecutados)."))
+        elif all_passed:
+            self._emit(Colors.ok("Todas las pruebas end-to-end del proxy pasaron correctamente."))
         else:
-            print(Colors.err("Some verification tests failed. Inspect logs with 'cli logs'."))
+            self._emit(Colors.err("Algunas pruebas fallaron. Revisá los logs con /audit."))
         return all_passed

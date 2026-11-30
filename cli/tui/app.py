@@ -10,7 +10,7 @@ class ProxyApp(App[None]):
     """Unified, minimalist terminal interface for the Nginx Reverse Proxy project."""
 
     CSS = TUI_CSS
-    TITLE = "Nginx Reverse Proxy CLI"
+    TITLE = "Proxy Reverso con Nginx"
 
     def __init__(
         self,

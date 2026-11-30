@@ -16,13 +16,13 @@ class AIScreen(BaseTUIScreen):
     """Interactive AI completion screen with non-blocking workers and monochrome formatting."""
 
     SCREEN_COMMANDS = [
-        CommandSpec("/help", "Show available commands", aliases=("help", "?")),
-        CommandSpec("/model", "Switch active LLM model (or reset)", args="<name>"),
-        CommandSpec("/temp", "Set sampling temperature", args="<0.0-2.0>"),
-        CommandSpec("/sys", "Set system prompt (empty to reset)", args="<prompt>"),
-        CommandSpec("/info", "Show AI provider & proxy metadata", aliases=("info",)),
-        CommandSpec("/clear", "Clear conversation log", aliases=("clear", "cls")),
-        CommandSpec("/back", "Return to main menu", aliases=("/exit", "/quit")),
+        CommandSpec("/help", "Mostrar comandos disponibles", aliases=("help", "?")),
+        CommandSpec("/model", "Cambiar modelo LLM activo (o reset)", args="<nombre>"),
+        CommandSpec("/temp", "Configurar temperatura de respuesta", args="<0.0-2.0>"),
+        CommandSpec("/sys", "Definir system prompt (vacío para resetear)", args="<prompt>"),
+        CommandSpec("/info", "Ver proveedor de IA y metadatos del proxy", aliases=("info",)),
+        CommandSpec("/clear", "Limpiar historial de pantalla", aliases=("clear", "cls")),
+        CommandSpec("/back", "Volver al menú anterior", aliases=("/exit", "/quit")),
     ]
 
     BINDINGS = [
@@ -43,14 +43,14 @@ class AIScreen(BaseTUIScreen):
 
     def compose(self) -> ComposeResult:
         yield self.compose_header(
-            "AI COMPLETION ASSISTANT",
-            f"model: {self.get_active_model()}",
+            "ASISTENTE DE IA",
+            f"modelo: {self.get_active_model()}",
             meta_id="ai_meta",
         )
         yield self.compose_log_body("ai_log")
         yield self.compose_bottom_panel(
-            placeholder="Type a prompt or /help, /model <name>, /temp <0.0-2.0>, /sys <prompt>...",
-            status_text=" Type / for Commands  •  [Esc] Back to Menu  •  [Ctrl+L] Clear  •  Type a prompt to query AI",
+            placeholder="Escribí tu consulta o /help, /model <nombre>, /temp <0.0-2.0>, /sys <prompt>...",
+            status_text=" Escribí / para comandos  •  [Esc] Volver  •  [Ctrl+L] Limpiar  •  Escribí un prompt",
             input_id="ai_input",
             status_id="ai_status",
         )
@@ -76,11 +76,11 @@ class AIScreen(BaseTUIScreen):
             )
 
     def _on_info_loaded(self, key_ok: bool) -> None:
-        self.query_one("#ai_meta", Label).update(f"model: {self.get_active_model()}")
+        self.query_one("#ai_meta", Label).update(f"modelo: {self.get_active_model()}")
         log = self.query_one(RichLog)
-        log.write(f"[bold {COLOR_PRIMARY}]AI Completion Service Active[/]")
+        log.write(f"[bold {COLOR_PRIMARY}]Servicio de IA activo[/]")
         log.write(
-            f"[dim {COLOR_MUTED}]Provider: {self.provider}  •  Model: {self.get_active_model()}  •  API Key: {'Configured' if key_ok else 'Fallback'}[/]\n"
+            f"[dim {COLOR_MUTED}]Proveedor: {self.provider}  •  Modelo: {self.get_active_model()}  •  API Key: {'Configurada' if key_ok else 'Modo fallback'}[/]\n"
         )
 
     def action_exit_ai(self) -> None:

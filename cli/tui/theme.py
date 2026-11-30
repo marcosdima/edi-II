@@ -1,5 +1,10 @@
 """Minimalist, monochrome terminal theme inspired by Ollama and modern CLI tools."""
 
+import json
+import re
+from datetime import datetime
+from typing import Any
+
 from rich.markup import escape
 from textual.theme import Theme
 
@@ -12,6 +17,23 @@ COLOR_MUTED = "#737373"
 COLOR_DIM = "#525252"
 COLOR_SUBTLE = "#444444"
 COLOR_RULE = "#333333"
+
+# Subtle semantic accents for log readability
+COLOR_SUCCESS = "#4ade80"
+COLOR_WARNING = "#fbbf24"
+COLOR_ERROR = "#f87171"
+COLOR_INFO = "#38bdf8"
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_AUDIT_LOG_RE = re.compile(
+    r"(?:(?P<svc>[a-zA-Z0-9_.-]+)\s*\|\s*)?"
+    r"(?P<ip>\S+)\s+-\s+\[(?P<ts>[^\]]+)\]\s+"
+    r'"(?P<method>[A-Z]+)\s+(?P<path>\S+)\s+[^"]*"\s+'
+    r"status=(?P<status>\d{3})\s+bytes=(?P<bytes>\d+)\s+"
+    r'rt=(?P<rt>\S+)\s+urt="(?P<urt>[^"]*)"\s+'
+    r'ssl="(?P<ssl>[^"]*)"\s+country="(?P<country>[^"]*)"'
+)
+_KV_LINE_RE = re.compile(r"^(\s*)([A-Za-z0-9 _./-]+?)\s*:\s+(.+)$")
 
 # Custom sober theme eliminating all default purple/violet accents
 OLLAMA_THEME = Theme(
@@ -112,15 +134,103 @@ Screen {
 #main_output_container {
     width: 3fr;
     height: 100%;
-    background: #000000;
-    border-left: solid #1f1f1f;
-    padding-left: 2;
+    background: #060606;
+    border: solid #242424;
+    padding: 0;
 }
 
-#main_log {
+.log-panel-header {
+    height: 2;
+    width: 100%;
+    background: #101010;
+    border-bottom: solid #242424;
+    padding: 0 2;
+}
+
+.log-panel-title {
+    width: 1fr;
     height: 100%;
-    background: #000000;
-    padding: 0 1;
+    content-align: left middle;
+    text-style: bold;
+    color: #e5e5e5;
+}
+
+.log-panel-badge {
+    width: auto;
+    height: 100%;
+    content-align: right middle;
+    color: #737373;
+}
+
+#main_log,
+#server_log,
+#client_log {
+    height: 1fr;
+    background: #060606;
+    padding: 1 2;
+}
+
+/* Compact animated step-loader bar below log header */
+.step-loader-bar {
+    height: 2;
+    width: 100%;
+    background: #0c0c0c;
+    border-bottom: solid #242424;
+    padding: 0 2;
+    display: none;
+}
+
+.step-loader-bar.step-ok {
+    border-bottom: solid #1f3b2c;
+}
+
+.step-loader-bar.step-err {
+    border-bottom: solid #3b1f1f;
+}
+
+.step-loader-left {
+    width: 1fr;
+    height: 100%;
+    content-align: left middle;
+}
+
+.step-loader-dots {
+    width: auto;
+    height: 100%;
+    content-align: right middle;
+}
+
+/* Click-to-copy command bar at bottom of log console */
+.copy-cmd-bar {
+    height: auto;
+    min-height: 2;
+    width: 100%;
+    background: #101010;
+    border-top: solid #242424;
+    padding: 0 2;
+    display: none;
+}
+
+.copy-cmd-bar:hover {
+    background: #171717;
+    border-top: solid #38bdf8;
+}
+
+.copy-cmd-bar.copied {
+    background: #0d1f16;
+    border-top: solid #4ade80;
+}
+
+.copy-cmd-text {
+    width: 1fr;
+    height: auto;
+    padding: 0 1 0 0;
+}
+
+.copy-cmd-btn {
+    width: auto;
+    height: auto;
+    content-align: right middle;
 }
 
 /* Slash command selector popup above bottom input panel */
@@ -566,18 +676,282 @@ def format_system_event(text: str) -> str:
 
 
 def format_section_header(title: str) -> str:
-    """Renders a monochrome section divider header."""
-    return f"\n[bold {COLOR_PRIMARY}]─── {escape(title)} ───[/]"
+    """Renders a timestamped section divider header for the log console."""
+    ts = datetime.now().strftime("%H:%M:%S")
+    return (
+        f"\n[dim {COLOR_DIM}]{ts}[/]  "
+        f"[bold {COLOR_INFO}]▸ {escape(title)}[/]\n"
+        f"[dim {COLOR_RULE}]{'─' * 56}[/]"
+    )
 
 
 def format_status_ok(text: str) -> str:
     """Renders a success indicator line."""
-    return f"[bold {COLOR_PRIMARY}]✓ {escape(text)}[/]"
+    return f"[bold {COLOR_SUCCESS}]✓ {escape(text)}[/]"
 
 
 def format_status_err(text: str) -> str:
     """Renders an error indicator line."""
-    return f"[bold {COLOR_PRIMARY}]✗ {escape(text)}[/]"
+    return f"[bold {COLOR_ERROR}]✗ {escape(text)}[/]"
+
+
+def _http_status_color(code: int) -> str:
+    """Return semantic hex color for an HTTP status code."""
+    if 200 <= code < 300:
+        return COLOR_SUCCESS
+    if 300 <= code < 400:
+        return COLOR_INFO
+    if code in (413, 429):
+        return COLOR_WARNING
+    return COLOR_ERROR
+
+
+def format_log_line(line: str) -> str:
+    """Format a tester or diagnostic output line with clear semantic hierarchy."""
+    clean = _ANSI_ESCAPE_RE.sub("", line).rstrip()
+    if not clean:
+        return ""
+
+    stripped = clean.strip()
+
+    # Major dividers (===...===)
+    if set(stripped) <= {"=", "─", "-"} and len(stripped) >= 8:
+        return f"[dim {COLOR_RULE}]{escape(clean)}[/]"
+
+    # Subsection headers (─── ... ───)
+    if stripped.startswith("───") and stripped.endswith("───"):
+        title = stripped.strip("─ ")
+        return f"\n[bold {COLOR_INFO}]▸ {escape(title)}[/]"
+
+    # Numbered stage headers like "[1] Client ➔ ..." or "[1/7] HTTP -> HTTPS Redirection"
+    if re.match(r"^\[\d+(?:/\d+)?\]\s+", stripped):
+        return f"\n[bold {COLOR_PRIMARY}]{escape(stripped)}[/]"
+
+    # Explicit pass / ok lines
+    if stripped.startswith(("✓", "[OK]")):
+        return f"[{COLOR_SUCCESS}]{escape(clean)}[/]"
+
+    # Explicit failure / error / down lines
+    if stripped.startswith(("✗", "[ERR]", "[DOWN]")):
+        return f"[{COLOR_ERROR}]{escape(clean)}[/]"
+
+    # Warning lines
+    if stripped.startswith("!"):
+        return f"[{COLOR_WARNING}]{escape(clean)}[/]"
+
+    # Step / info bullet lines
+    if stripped.startswith("•"):
+        return f"[{COLOR_INFO}]•[/] [{COLOR_FOREGROUND}]{escape(stripped[1:].lstrip())}[/]"
+
+    # Simulation verdict lines
+    if stripped.startswith(("[GeoIP]", "[IP Block]", "[DDoS Burst]", "[Payload >5M]")):
+        if (
+            "BLOCKED (403)" in stripped
+            or "REJECTED (413)" in stripped
+            or "throttled (429)" in stripped
+        ):
+            return f"[bold {COLOR_WARNING}]{escape(clean)}[/]"
+        if "ALLOWED (200)" in stripped:
+            return f"[{COLOR_SUCCESS}]{escape(clean)}[/]"
+        return f"[{COLOR_ERROR}]{escape(clean)}[/]"
+
+    # Summary table rows ("Test Name ... ✓ APROBADO / ✓ PASSED" / "✗ FALLÓ / ✗ FAILED")
+    for ok_tok in ("✓ APROBADO", "✓ PASSED"):
+        if ok_tok in stripped:
+            head = clean.replace(ok_tok, "")
+            return f"[{COLOR_FOREGROUND}]{escape(head)}[/][bold {COLOR_SUCCESS}]{ok_tok}[/]"
+    for err_tok in ("✗ FALLÓ", "✗ FAILED"):
+        if err_tok in stripped:
+            head = clean.replace(err_tok, "")
+            return f"[{COLOR_FOREGROUND}]{escape(head)}[/][bold {COLOR_ERROR}]{err_tok}[/]"
+
+    # Rate-limit summary line
+    if (
+        stripped.startswith(("Resultados:", "Results:"))
+        and "(200)" in stripped
+        and "(429)" in stripped
+    ):
+        return f"[bold {COLOR_INFO}]{escape(clean)}[/]"
+
+    # Manual verification command hint
+    if stripped.startswith("Probar manual:"):
+        _, _, cmd_text = stripped.partition(":")
+        return (
+            f"[bold {COLOR_INFO}]Probar manual:[/] [{COLOR_PRIMARY}]{escape(cmd_text.strip())}[/]"
+        )
+
+    # Indented JSON/Response lines
+    if stripped.startswith(("Respuesta:", "Response:", "429 Payload:")):
+        label, _, rest = stripped.partition(":")
+        indent = clean[: len(clean) - len(clean.lstrip())]
+        return f"{indent}[dim {COLOR_MUTED}]{escape(label)}:[/] [dim {COLOR_TEXT}]{escape(rest.strip())}[/]"
+
+    # Key: Value metadata lines
+    kv_match = _KV_LINE_RE.match(clean)
+    if kv_match:
+        indent, key, val = kv_match.groups()
+        val_color = COLOR_FOREGROUND
+        if key.strip() in ("Estado", "Código de estado", "Status", "Status Code"):
+            code_match = re.match(r"(\d{3})", val.strip())
+            if code_match:
+                val_color = _http_status_color(int(code_match.group(1)))
+        elif key.strip() == "TLS Handshake":
+            val_color = COLOR_SUCCESS if "TLS" in val else COLOR_WARNING
+        return f"{indent}[dim {COLOR_SECONDARY}]{escape(key)}:[/] [{val_color}]{escape(val)}[/]"
+
+    return f"[{COLOR_TEXT}]{escape(clean)}[/]"
+
+
+def _format_ports_summary(publishers: Any, service: str) -> str:
+    """Format Docker Compose Publishers JSON into a compact port string."""
+    if not isinstance(publishers, list) or not publishers:
+        return "interno :8000" if service in ("chat-service", "ai-service") else "sin puertos"
+    seen: list[str] = []
+    for pub in publishers:
+        if not isinstance(pub, dict):
+            continue
+        pub_port = pub.get("PublishedPort")
+        tgt_port = pub.get("TargetPort")
+        if pub_port and tgt_port:
+            entry = f":{pub_port}→{tgt_port}"
+            if entry not in seen:
+                seen.append(entry)
+    return ", ".join(seen) if seen else "interno :8000"
+
+
+def format_container_ps_output(raw_output: str) -> list[str]:
+    """Parse `docker compose ps --format json` into compact, readable rows."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw_output).strip()
+    if not cleaned:
+        return [f"[dim {COLOR_MUTED}]No hay contenedores activos en este stack.[/]"]
+
+    records: list[dict[str, Any]] = []
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, list):
+            records = [r for r in parsed if isinstance(r, dict)]
+        elif isinstance(parsed, dict):
+            records = [parsed]
+    except ValueError:
+        for line in cleaned.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    records.append(item)
+            except ValueError:
+                records = []
+                break
+
+    if not records:
+        return format_docker_compose_output(cleaned)
+
+    lines = [
+        f"[dim {COLOR_MUTED}]{'SERVICIO':<16} {'ESTADO':<22} {'PUERTOS'}[/]",
+    ]
+    for rec in records:
+        service = str(rec.get("Service") or rec.get("Name") or "unknown")
+        state = str(rec.get("State") or "").lower()
+        health = str(rec.get("Health") or "").lower()
+        status_text = str(rec.get("Status") or state or "unknown")
+        ports = _format_ports_summary(rec.get("Publishers"), service)
+
+        if health == "healthy" or (state == "running" and not health):
+            dot_color = COLOR_SUCCESS
+            badge = "HEALTHY" if health == "healthy" else "RUNNING"
+        elif health == "starting" or state in ("restarting", "created"):
+            dot_color = COLOR_WARNING
+            badge = (health or state).upper()
+        else:
+            dot_color = COLOR_ERROR
+            badge = (health or state or "DOWN").upper()
+
+        short_status = status_text.replace(" (healthy)", "").replace(" (unhealthy)", "")
+        state_col = f"{badge} ({short_status})" if short_status else badge
+        lines.append(
+            f"[bold {dot_color}]●[/] [bold {COLOR_PRIMARY}]{escape(service):<14}[/] "
+            f"[{dot_color}]{escape(state_col):<22}[/] "
+            f"[dim {COLOR_SECONDARY}]{escape(ports)}[/]"
+        )
+    return lines
+
+
+def format_docker_compose_output(raw_output: str) -> list[str]:
+    """Clean and colorize Docker Compose lifecycle output (up, down, stop, start, build)."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
+    result: list[str] = []
+    seen_recent: set[str] = set()
+
+    for raw_line in cleaned.splitlines():
+        # Handle carriage-return progress updates by keeping the final segment
+        if "\r" in raw_line:
+            raw_line = raw_line.rsplit("\r", 1)[-1]
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Skip noisy Docker progress header repetitions
+        if line.startswith("[+] Running ") and line in seen_recent:
+            continue
+        seen_recent.add(line)
+
+        lower = line.lower()
+        if any(tok in lower for tok in ("error", "failed", "unhealthy", "cannot ", "conflict")):
+            result.append(f"[{COLOR_ERROR}]  ✗ {escape(line)}[/]")
+        elif any(tok in lower for tok in ("started", "running", "healthy", "created", "built")):
+            result.append(f"[{COLOR_SUCCESS}]  ● {escape(line)}[/]")
+        elif any(tok in lower for tok in ("stopped", "removed", "stopping", "removing")):
+            result.append(f"[{COLOR_WARNING}]  ○ {escape(line)}[/]")
+        else:
+            result.append(f"[dim {COLOR_SECONDARY}]  {escape(line)}[/]")
+
+    return result
+
+
+def format_nginx_audit_lines(raw_output: str) -> list[str]:
+    """Format Nginx audit_log output into scannable, color-coded traffic rows."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
+    lines: list[str] = []
+    for raw_line in cleaned.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        match = _AUDIT_LOG_RE.search(line)
+        if match:
+            ts_raw = match.group("ts")
+            time_part = ts_raw.split(":", 1)[1].split()[0] if ":" in ts_raw else ts_raw
+            status = int(match.group("status"))
+            status_color = _http_status_color(status)
+            method = match.group("method")
+            path = match.group("path")
+            ip = match.group("ip")
+            rt = match.group("rt")
+            ssl_raw = match.group("ssl")
+            ssl_proto = ssl_raw.split("/")[0] if ssl_raw and ssl_raw != "-/-" else "HTTP"
+            country = match.group("country")
+            country_tag = f"  [dim {COLOR_SECONDARY}]geo={escape(country)}[/]" if country else ""
+
+            lines.append(
+                f"[dim {COLOR_DIM}]{escape(time_part)}[/] "
+                f"[bold {status_color}][{status}][/] "
+                f"[bold {COLOR_INFO}]{escape(method):<4}[/] "
+                f"[{COLOR_PRIMARY}]{escape(path)}[/]  "
+                f"[dim {COLOR_MUTED}]{escape(ip)} • {escape(ssl_proto)} • {escape(rt)}s[/]"
+                f"{country_tag}"
+            )
+            continue
+
+        lower = line.lower()
+        if "[error]" in lower or "[emerg]" in lower or "[crit]" in lower:
+            lines.append(f"[{COLOR_ERROR}]{escape(line)}[/]")
+        elif "[warn]" in lower:
+            lines.append(f"[{COLOR_WARNING}]{escape(line)}[/]")
+        else:
+            lines.append(f"[dim {COLOR_MUTED}]{escape(line)}[/]")
+
+    return lines or [f"[dim {COLOR_MUTED}]Sin registros de auditoría recientes.[/]"]
 
 
 def format_command_help(header: str, commands: list[tuple[str, str]]) -> list[str]:

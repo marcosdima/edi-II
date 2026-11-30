@@ -158,7 +158,7 @@ class BaseTUIScreen(Screen[None]):
         palette.clear_options()
         if not matches:
             palette.display = False
-            self._update_status_bar(" No matching command. Type /help for available commands.")
+            self._update_status_bar(" Sin coincidencias. Escribí /help para ver los comandos.")
             return
 
         for cmd in matches:
@@ -170,7 +170,7 @@ class BaseTUIScreen(Screen[None]):
         palette.display = True
         palette.highlighted = 0
         self._update_status_bar(
-            " [↑/↓] Navigate  •  [Tab] Autocomplete  •  [Enter / Click] Run  •  [Esc] Close"
+            " [↑/↓] Navegar  •  [Tab] Autocompletar  •  [Enter / Click] Ejecutar  •  [Esc] Cerrar"
         )
 
     async def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
@@ -257,7 +257,7 @@ class BaseTUIScreen(Screen[None]):
             inp.cursor_position = len(inp.value)
             event.stop()
 
-    def show_help(self, header: str = "Available Commands:") -> None:
+    def show_help(self, header: str = "Comandos disponibles:") -> None:
         """Write the screen's registered commands to its RichLog."""
         log = self.query_one(RichLog)
         rows = [(c.usage, c.description) for c in self.get_commands()]

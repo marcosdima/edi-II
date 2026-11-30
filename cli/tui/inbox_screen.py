@@ -47,7 +47,7 @@ class UserChip(Static):
 
     def _render_label(self) -> str:
         if self.locked:
-            return f"● Me ({escape(self.username)})"
+            return f"● Yo ({escape(self.username)})"
         prefix = "✓" if self.selected else "+"
         return f"{prefix} {escape(self.username)}"
 
@@ -76,20 +76,20 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="new_conv_dialog"):
-            yield Label("NEW CONVERSATION", classes="modal-title")
-            yield Label("Room title (optional)", classes="modal-label")
+            yield Label("NUEVA CONVERSACIÓN", classes="modal-title")
+            yield Label("Título de la sala (opcional)", classes="modal-label")
             yield Input(
-                placeholder="e.g. Proyecto Final (blank = Conver #ID)",
+                placeholder="ej. Proyecto Final (vacío = Conver #ID)",
                 classes="tui-input",
                 id="modal_title",
             )
-            yield Label("Participants (click to select)", classes="modal-label")
+            yield Label("Participantes (click para seleccionar)", classes="modal-label")
             with Grid(id="user_chips_grid"):
                 yield UserChip(self.current_user, selected=True, locked=True, id="chip_me")
-            yield Label("Loading users...", id="modal_users_status", classes="modal-hint")
+            yield Label("Cargando usuarios...", id="modal_users_status", classes="modal-hint")
             with Horizontal(classes="modal-buttons"):
-                yield Button("Cancel", id="btn_cancel")
-                yield Button("Create", id="btn_create", variant="primary")
+                yield Button("Cancelar", id="btn_cancel")
+                yield Button("Crear", id="btn_create", variant="primary")
 
     def on_mount(self) -> None:
         self.query_one("#modal_title", Input).focus()
@@ -118,11 +118,11 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
             safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", uname)
             grid.mount(UserChip(uname, id=f"chip_{safe_id}"))
         if not ok:
-            status.update("Could not load other users (creating solo room).")
+            status.update("No se pudieron cargar otros usuarios (se creará sala individual).")
         elif not usernames:
-            status.update("No other registered users yet.")
+            status.update("Todavía no hay otros usuarios registrados.")
         else:
-            status.update(f"{len(usernames)} other user(s) available.")
+            status.update(f"{len(usernames)} usuario(s) disponible(s).")
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -161,15 +161,15 @@ class InboxScreen(BaseTUIScreen):
     """Inbox screen with spacious rectangular cards in a horizontal dot-matrix carousel."""
 
     SCREEN_COMMANDS = [
-        CommandSpec("/help", "Show available commands", aliases=("help", "?")),
-        CommandSpec("/register", "Create a new user account", args="<username> [name]"),
-        CommandSpec("/login", "Switch active user (auto-creates if new)", args="<username>"),
-        CommandSpec("/new", "Create new chat room", args='"Title" u1,u2'),
-        CommandSpec("/users", "List registered users on server", aliases=("users",)),
-        CommandSpec("/refresh", "Reload conversations", aliases=("refresh", "poll")),
-        CommandSpec("/next", "Next page in carousel", aliases=("next", "n")),
-        CommandSpec("/prev", "Previous page in carousel", aliases=("prev", "p")),
-        CommandSpec("/back", "Return to main menu", aliases=("back", "exit", "quit")),
+        CommandSpec("/help", "Mostrar comandos disponibles", aliases=("help", "?")),
+        CommandSpec("/register", "Crear una nueva cuenta de usuario", args="<usuario> [nombre]"),
+        CommandSpec("/login", "Cambiar usuario activo (se crea si no existe)", args="<usuario>"),
+        CommandSpec("/new", "Crear nueva sala de chat", args='"Título" u1,u2'),
+        CommandSpec("/users", "Listar usuarios registrados", aliases=("users",)),
+        CommandSpec("/refresh", "Recargar conversaciones", aliases=("refresh", "poll")),
+        CommandSpec("/next", "Página siguiente del carrusel", aliases=("next", "n")),
+        CommandSpec("/prev", "Página anterior del carrusel", aliases=("prev", "p")),
+        CommandSpec("/back", "Volver al menú principal", aliases=("back", "exit", "quit")),
     ]
 
     BINDINGS = [
@@ -195,8 +195,8 @@ class InboxScreen(BaseTUIScreen):
     def compose(self) -> ComposeResult:
         """Compose layout: Header, Cards Grid, Dot Matrix Bar, Feedback Area, Bottom Panel."""
         yield self.compose_header(
-            "CONVERSATION SELECTOR",
-            f"user: {self.current_user}",
+            "SELECTOR DE CONVERSACIONES",
+            f"usuario: {self.current_user}",
             meta_id="inbox_user_meta",
         )
         yield Grid(id="conversations_grid")
@@ -212,8 +212,8 @@ class InboxScreen(BaseTUIScreen):
                 auto_scroll=True,
             )
         yield self.compose_bottom_panel(
-            placeholder="Enter conversation ID (e.g. 12, 0 for new), or: /login <user>, users...",
-            status_text=" [0] + New Room  •  Type ID or click card  •  [PgUp/PgDn] Page  •  [Ctrl+R] Refresh  •  [Esc] Back",
+            placeholder="Ingresá ID de sala (ej. 12, 0 para nueva) o: /login <usuario>, /users...",
+            status_text=" [0] + Nueva Sala  •  Escribí ID o clickeá tarjeta  •  [PgUp/PgDn] Página  •  [Ctrl+R] Actualizar  •  [Esc] Volver",
             input_id="inbox_input",
             status_id="inbox_status",
         )
@@ -278,10 +278,10 @@ class InboxScreen(BaseTUIScreen):
 
         card_0_content = (
             f"[bold {COLOR_PRIMARY}][ 0 ][/]\n"
-            f"[bold {COLOR_FOREGROUND}]New Room[/]\n\n"
+            f"[bold {COLOR_FOREGROUND}]Nueva Sala[/]\n\n"
             f"[bold {COLOR_PRIMARY}]+[/]\n\n"
-            f"[dim {COLOR_MUTED}]Click or type '0'[/]\n"
-            f"[dim {COLOR_DIM}]to create a room[/]"
+            f"[dim {COLOR_MUTED}]Click o escribí '0'[/]\n"
+            f"[dim {COLOR_DIM}]para crear una sala[/]"
         )
         all_cards.append(
             ConversationCard(conv_id=0, content=card_0_content, classes="conv-card card-new")
@@ -310,8 +310,8 @@ class InboxScreen(BaseTUIScreen):
                     )
             else:
                 lines.append("")
-                lines.append(f"       [dim {COLOR_DIM}](empty room)[/]")
-                lines.append(f"    [dim {COLOR_RULE}]No messages yet[/]")
+                lines.append(f"       [dim {COLOR_DIM}](sala vacía)[/]")
+                lines.append(f"    [dim {COLOR_RULE}]Sin mensajes todavía[/]")
 
             all_cards.append(
                 ConversationCard(conv_id=cid, content="\n".join(lines), classes="conv-card")

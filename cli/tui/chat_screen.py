@@ -20,18 +20,21 @@ class ChatScreen(BaseTUIScreen):
     """Chat conversation screen with scrolling history, background workers, and centered input."""
 
     SCREEN_COMMANDS = [
-        CommandSpec("/help", "Show available commands & directives", aliases=("help", "?")),
-        CommandSpec("/login", "Switch active user identity", args="<username>"),
-        CommandSpec("/refresh", "Fetch latest chat messages", aliases=("poll",)),
-        CommandSpec("/clear", "Clear local message display", aliases=("clear", "cls")),
-        CommandSpec("/title", "Rename this conversation (server)", args="<name>"),
-        CommandSpec("/invite", "Invite a registered user to this room", args="<username>"),
+        CommandSpec("/help", "Mostrar comandos y directivas disponibles", aliases=("help", "?")),
+        CommandSpec("/login", "Cambiar usuario activo", args="<usuario>"),
+        CommandSpec("/refresh", "Recargar mensajes recientes", aliases=("poll",)),
+        CommandSpec("/clear", "Limpiar vista local de mensajes", aliases=("clear", "cls")),
+        CommandSpec("/title", "Renombrar esta sala (servidor)", args="<nombre>"),
+        CommandSpec("/invite", "Invitar un usuario registrado a la sala", args="<usuario>"),
         CommandSpec(
-            "/ai", "Ask the AI assistant (or @ai <prompt>)", args="<prompt>", aliases=("ask",)
+            "/ai",
+            "Consultar al asistente IA (o @ai <pregunta>)",
+            args="<pregunta>",
+            aliases=("ask",),
         ),
-        CommandSpec("/members", "List conversation participants (server)"),
-        CommandSpec("/leave", "Leave this conversation (server)"),
-        CommandSpec("/back", "Return to conversation selector", aliases=("/exit", "/quit")),
+        CommandSpec("/members", "Listar participantes de la sala (servidor)"),
+        CommandSpec("/leave", "Salir de esta sala (servidor)"),
+        CommandSpec("/back", "Volver al selector de conversaciones", aliases=("/exit", "/quit")),
     ]
 
     BINDINGS = [
@@ -58,14 +61,14 @@ class ChatScreen(BaseTUIScreen):
         """Compose the layout: Header, Scrolling Message Log, Centered Input Panel."""
         yield self.compose_header(
             f"#{self.conv_id} {self.conv_title}",
-            f"user: {self.current_user}  |  https",
+            f"usuario: {self.current_user}  |  https",
             title_id="header_title",
             meta_id="chat_user_meta",
         )
         yield self.compose_log_body("message_log")
         yield self.compose_bottom_panel(
-            placeholder="Type a message, or: /back, /login <user>, /help...",
-            status_text=" [Esc] Back to Selector  •  [Ctrl+R] Refresh  •  Type /back, /login <user>, /help",
+            placeholder="Escribí un mensaje o /back, /login <usuario>, /ai <pregunta>, /help...",
+            status_text=" [Esc] Volver  •  [Ctrl+R] Actualizar  •  Escribí / para directivas y comandos",
             input_id="chat_input",
             status_id="status_bar",
         )

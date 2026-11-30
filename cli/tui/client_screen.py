@@ -54,10 +54,15 @@ def _default_local_config() -> ProxyConfig:
 
 
 CLIENT_CARDS: list[tuple[str, str, str, str]] = [
-    ("1", "CHAT ROOMS", "Salas multiusuario en tiempo real (WSS)", "action_open_chat"),
-    ("2", "AI ASSISTANT", "Asistente LLM vía reverse proxy", "action_open_ai"),
-    ("3", "CONNECTION INFO", "Verificar salud y metadata del servidor", "action_check_connection"),
-    ("4", "DISCONNECT", "Cambiar path, servidor o usuario", "action_disconnect"),
+    ("1", "SALAS DE CHAT", "Mensajería multiusuario en tiempo real (WSS)", "action_open_chat"),
+    ("2", "ASISTENTE IA", "Consultas LLM vía proxy reverso", "action_open_ai"),
+    (
+        "3",
+        "INFO DE CONEXIÓN",
+        "Verificar salud y metadatos del servidor",
+        "action_check_connection",
+    ),
+    ("4", "DESCONECTAR", "Cambiar ruta, servidor o usuario", "action_disconnect"),
 ]
 
 
@@ -90,7 +95,7 @@ class ClientConnectScreen(BaseTUIScreen):
 
                 with Horizontal(classes="connect-row"):
                     with Vertical(classes="connect-col-wide"):
-                        yield Label("Server URL / Host", classes="modal-label")
+                        yield Label("URL / Host del servidor", classes="modal-label")
                         yield Input(
                             value=self.config.https_url,
                             placeholder="ej. https://localhost o https://abc123.ngrok-free.app",
@@ -98,7 +103,7 @@ class ClientConnectScreen(BaseTUIScreen):
                             id="conn_url",
                         )
                     with Vertical(classes="connect-col-narrow"):
-                        yield Label("Base Path (opcional)", classes="modal-label")
+                        yield Label("Ruta base (opcional)", classes="modal-label")
                         yield Input(
                             value=default_path,
                             placeholder="ej. / o /proxy",
@@ -284,17 +289,17 @@ class ClientScreen(BaseTUIScreen):
     """Real Client workspace connected to a specific server URL and path."""
 
     SCREEN_COMMANDS = [
-        CommandSpec("/help", "Show available client commands", aliases=("help", "?")),
-        CommandSpec("/chat", "Open Chat Rooms (or 1)", aliases=("1", "chat")),
-        CommandSpec("/ai", "Open AI Assistant (or 2)", aliases=("2", "ai")),
+        CommandSpec("/help", "Mostrar comandos disponibles del cliente", aliases=("help", "?")),
+        CommandSpec("/chat", "Abrir salas de chat (o 1)", aliases=("1", "chat")),
+        CommandSpec("/ai", "Abrir asistente de IA (o 2)", aliases=("2", "ai")),
         CommandSpec(
-            "/info", "Inspect live server connection & headers (or 3)", aliases=("3", "info")
+            "/info", "Ver estado de conexión y cabeceras del proxy (o 3)", aliases=("3", "info")
         ),
         CommandSpec(
-            "/disconnect", "Disconnect and edit server path (or 4)", aliases=("4", "disconnect")
+            "/disconnect", "Desconectar y editar servidor (o 4)", aliases=("4", "disconnect")
         ),
-        CommandSpec("/clear", "Clear output log", aliases=("clear", "cls")),
-        CommandSpec("/back", "Return to connection screen", aliases=("back", "exit", "quit")),
+        CommandSpec("/clear", "Limpiar consola de salida", aliases=("clear", "cls")),
+        CommandSpec("/back", "Volver a la pantalla de conexión", aliases=("back", "exit", "quit")),
     ]
 
     BINDINGS = [
@@ -326,6 +331,13 @@ class ClientScreen(BaseTUIScreen):
                 for shortcut, title, desc, action_name in CLIENT_CARDS:
                     yield MenuCard(shortcut, title, desc, action_name)
             with Vertical(id="main_output_container"):
+                with Horizontal(classes="log-panel-header"):
+                    yield Label("CONSOLA DE CONEXIÓN", classes="log-panel-title")
+                    yield Label(
+                        "CONECTADO  •  [Ctrl+L] Limpiar",
+                        id="client_log_badge",
+                        classes="log-panel-badge",
+                    )
                 yield RichLog(
                     classes="tui-log",
                     id="client_log",
