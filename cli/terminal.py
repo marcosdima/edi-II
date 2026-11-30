@@ -51,6 +51,26 @@ Type {Colors.BOLD}'help'{Colors.RESET} to list available commands. Type {Colors.
         """Stop and remove the container stack: down"""
         DockerManager.stop()
 
+    def do_stop(self, arg: str) -> None:
+        """Stop a single backend service: stop <chat-service|ai-service|reverse-proxy>"""
+        svc = arg.strip()
+        if not svc:
+            print(Colors.warn("Usage: stop <chat-service|ai-service|reverse-proxy>"))
+            return
+        DockerManager.stop_service(svc)
+
+    def do_start(self, arg: str) -> None:
+        """Start a stopped service: start <chat-service|ai-service|reverse-proxy>"""
+        svc = arg.strip()
+        if not svc:
+            print(Colors.warn("Usage: start <chat-service|ai-service|reverse-proxy>"))
+            return
+        DockerManager.start_service(svc)
+
+    def do_health(self, arg: str) -> None:
+        """Check Gateway, chat-service, and ai-service health through Nginx: health"""
+        self.tester.check_health()
+
     def do_restart(self, arg: str) -> None:
         """Restart containers: restart [service_name]"""
         service = arg.strip() or None
@@ -123,7 +143,7 @@ Type {Colors.BOLD}'help'{Colors.RESET} to list available commands. Type {Colors.
         self.tester.inspect_proxy_headers(country=country)
 
     def do_simulate(self, arg: str) -> None:
-        """Simulate security attacks: simulate [geo|ip|ddos|all] [country_code]"""
+        """Simulate security attacks: simulate [geo|ip|ddos|payload|all] [country_code]"""
         mode, country = parse_simulate_args(arg.strip().split())
         self.tester.simulate_attack(mode=mode, country=country)
 
@@ -181,6 +201,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("down", help="Stop containers")
 
+    stop_parser = subparsers.add_parser(
+        "stop", help="Stop a single service (demonstrate fault isolation / 502)"
+    )
+    stop_parser.add_argument(
+        "service",
+        choices=list(DockerManager.VALID_SERVICES),
+        help="Service to stop",
+    )
+
+    start_parser = subparsers.add_parser("start", help="Start a previously stopped single service")
+    start_parser.add_argument(
+        "service",
+        choices=list(DockerManager.VALID_SERVICES),
+        help="Service to start",
+    )
+
+    subparsers.add_parser(
+        "health", help="Check live health of Gateway, chat-service, and ai-service"
+    )
+
     restart_parser = subparsers.add_parser("restart", help="Restart containers")
     restart_parser.add_argument("service", nargs="?", default=None, help="Service name")
 
@@ -199,13 +239,13 @@ def build_parser() -> argparse.ArgumentParser:
         "country", nargs="?", default="AR", help="Country code for X-Country-Code header"
     )
     sim_parser = subparsers.add_parser(
-        "simulate", help="Simulate GeoIP, IP blacklist, or DDoS burst attacks"
+        "simulate", help="Simulate GeoIP, IP blacklist, DDoS burst, or >5MB payload attacks"
     )
     sim_parser.add_argument(
         "mode",
         nargs="?",
         default="all",
-        choices=["geo", "ip", "ddos", "all"],
+        choices=["geo", "ip", "ddos", "payload", "all"],
         help="Attack type to simulate",
     )
     sim_parser.add_argument(
@@ -255,6 +295,13 @@ def main() -> int:
         return DockerManager.start(build=args.build)
     elif args.command == "down":
         return DockerManager.stop()
+    elif args.command == "stop":
+        return DockerManager.stop_service(args.service)
+    elif args.command == "start":
+        return DockerManager.start_service(args.service)
+    elif args.command == "health":
+        ok, _ = tester.check_health()
+        return 0 if ok else 1
     elif args.command == "restart":
         return DockerManager.restart(args.service)
     elif args.command == "logs":

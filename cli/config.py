@@ -172,7 +172,7 @@ def get_proxy_config() -> ProxyConfig:
 
 
 def parse_simulate_args(tokens: list[str]) -> tuple[str, str]:
-    """Parse simulate arguments `[geo|ip|ddos|all] [country|--country=XX]`."""
+    """Parse simulate arguments `[geo|ip|ddos|payload|all] [country|--country=XX]`."""
     cleaned_tokens = [p for p in tokens if p != "--country"]
     mode = "all"
     mode_explicit = False
@@ -180,7 +180,7 @@ def parse_simulate_args(tokens: list[str]) -> tuple[str, str]:
     for token in cleaned_tokens:
         if token.startswith("--country="):
             country = token.split("=", 1)[1] or "KP"
-        elif token.lower() in ("geo", "ip", "ddos", "all") and not mode_explicit:
+        elif token.lower() in ("geo", "ip", "ddos", "payload", "all") and not mode_explicit:
             mode = token.lower()
             mode_explicit = True
         else:

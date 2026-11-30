@@ -1,4 +1,6 @@
 import re
+import socket
+import ssl
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -332,6 +334,81 @@ class ProxyTester:
         print(Colors.ok("Rate limiting successfully throttled traffic with HTTP 429."))
         return True
 
+    def _probe_tls(self) -> str:
+        """Inspect negotiated TLS protocol and cipher suite against the proxy."""
+        if not self.config.https_url.startswith("https://"):
+            return "N/A (HTTP)"
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            with (
+                socket.create_connection(
+                    (self.config.host, self.config.https_port), timeout=1.5
+                ) as sock,
+                ctx.wrap_socket(sock, server_hostname=self.config.host) as tls_sock,
+            ):
+                proto = tls_sock.version() or "unknown"
+                cipher = tls_sock.cipher()
+                cipher_name = cipher[0] if cipher else "unknown"
+                return f"{proto} ({cipher_name})"
+        except OSError:
+            return "unavailable"
+
+    def check_health(self) -> tuple[bool, list[str]]:
+        """Check Gateway, chat-service, and ai-service health in parallel through Nginx."""
+        self._emit(Colors.header("Live Health & Fault Isolation Check"))
+        targets = [
+            ("Gateway (Nginx)", "/"),
+            ("chat-service", "/api/chat/health"),
+            ("ai-service", "/api/ai/health"),
+        ]
+
+        def _probe(item: tuple[str, str]) -> tuple[str, str, int | None, float, str]:
+            name, path = item
+            start = time.perf_counter()
+            res = self.client.get(path, timeout=4)
+            ms = round((time.perf_counter() - start) * 1000, 1)
+            if res is None:
+                return name, path, None, ms, "Sin respuesta del Reverse Proxy"
+            if res.status_code == 200:
+                return name, path, 200, ms, "OK"
+            title, detail = self.client.describe_error(res, context=path)
+            return name, path, res.status_code, ms, f"{title}: {detail}"
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(_probe, targets))
+
+        lines: list[str] = []
+        gateway_up = False
+        backend_down = False
+        all_healthy = True
+
+        for name, path, code, ms, detail in results:
+            if code == 200:
+                if path == "/":
+                    gateway_up = True
+                lines.append(f"[OK]   {name:<16} {path:<18} ➔ 200 OK ({ms} ms)")
+            elif code is None:
+                all_healthy = False
+                lines.append(f"[DOWN] {name:<16} {path:<18} ➔ OFFLINE ({detail})")
+            else:
+                all_healthy = False
+                if path != "/":
+                    backend_down = True
+                lines.append(f"[ERR]  {name:<16} {path:<18} ➔ HTTP {code} ({ms} ms) — {detail}")
+
+        if gateway_up and backend_down:
+            lines.append("")
+            lines.append(
+                "Aislamiento de fallas activo: Nginx sigue operativo y devolvió un error gestionado para el backend caído."
+            )
+
+        if self._output is None:
+            for line in lines:
+                self._emit(line)
+        return all_healthy, lines
+
     def inspect_proxy_headers(self, country: str = "AR") -> tuple[bool, list[str]]:
         """Inspects and compares Client -> Nginx -> Upstream headers across both services."""
         self._emit(Colors.header("Live Reverse Proxy Header Inspector"))
@@ -352,9 +429,11 @@ class ProxyTester:
         gw_headers = chat_res.headers
         chat_meta = self.client.safe_json(chat_res).get("proxy_metadata", {})
         ai_meta = self.client.safe_json(ai_res).get("proxy_metadata", {})
+        tls_info = self._probe_tls()
 
         lines = [
             f"[1] Client ➔ Nginx Gateway ({self.config.full_https_url})",
+            f"    TLS Handshake       : {tls_info}",
             f"    Sent Header         : X-Country-Code: {country.upper()}",
             f"    Server Masking      : Server: {gw_headers.get('Server', 'unknown')}",
             f"    X-Frame-Options     : {gw_headers.get('X-Frame-Options', 'missing')}",
@@ -379,10 +458,10 @@ class ProxyTester:
         return True, lines
 
     def simulate_attack(self, mode: str = "all", country: str = "KP") -> tuple[bool, list[str]]:
-        """Simulates GeoIP blocking, IP blacklisting, or DDoS rate-limiting attacks."""
+        """Simulates GeoIP blocking, IP blacklisting, DDoS rate-limiting, or oversized payload."""
         clean_mode = mode.strip().lower() or "all"
-        if clean_mode not in ("geo", "ip", "ddos", "all"):
-            msg = f"Unknown simulation mode '{mode}'. Use: geo, ip, ddos, or all."
+        if clean_mode not in ("geo", "ip", "ddos", "payload", "all"):
+            msg = f"Unknown simulation mode '{mode}'. Use: geo, ip, ddos, payload, or all."
             self._emit(Colors.err(msg))
             return False, [msg]
 
@@ -453,6 +532,29 @@ class ProxyTester:
                 sample_429 = next((r.text.strip() for r in valid if r.status_code == 429), "")
                 if sample_429:
                     lines.append(f"             429 Payload: {sample_429}")
+
+        if clean_mode in ("payload", "all"):
+            self._emit(Colors.header("Simulation: Oversized Payload (>5MB -> HTTP 413)"))
+            oversized_body = b"A" * (5 * 1024 * 1024 + 1024)
+            res_big = self.client.post_raw(
+                "/api/chat/auth/register",
+                oversized_body,
+                content_type="application/json",
+                timeout=10,
+            )
+            if res_big is None:
+                ok = False
+                lines.append("[Payload >5M] Request failed: unable to reach Reverse Proxy.")
+            else:
+                verdict = (
+                    "REJECTED (413)"
+                    if res_big.status_code == 413
+                    else f"STATUS ({res_big.status_code})"
+                )
+                if res_big.status_code != 413:
+                    ok = False
+                lines.append(f"[Payload >5M] POST 5.01MB -> /api/chat/auth/register ➔ {verdict}")
+                lines.append(f"              Response: {res_big.text.strip()}")
 
         if self._output is None:
             for line in lines:

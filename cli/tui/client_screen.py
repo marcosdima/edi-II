@@ -227,24 +227,17 @@ class ClientConnectScreen(BaseTUIScreen):
                 f"No se pudo conectar a {cfg.full_https_url}. Verificá la URL, el path/puerto y que el servidor esté levantado.",
             )
             return
-        if health_res.status_code == 403:
-            self.app.call_from_thread(
-                self._on_connect_result,
-                False,
-                cfg,
-                username,
-                "Acceso bloqueado (403)",
-                "El proxy reverso rechazó la petición por política de seguridad (GeoIP o IP blacklist).",
-            )
-            return
         if health_res.status_code != 200:
+            err_title, err_detail = ProxyClient.describe_error(
+                health_res, context=f"{cfg.full_https_url}/api/chat/health"
+            )
             self.app.call_from_thread(
                 self._on_connect_result,
                 False,
                 cfg,
                 username,
-                f"Error HTTP {health_res.status_code}",
-                f"El servidor respondió HTTP {health_res.status_code} en {cfg.full_https_url}/api/chat/health.",
+                err_title,
+                err_detail,
             )
             return
 
@@ -412,13 +405,17 @@ class ClientScreen(BaseTUIScreen):
             )
             self.app.call_from_thread(status.update, " Conexión saludable.")
         else:
-            self.app.call_from_thread(
-                log.write,
-                format_status_err(
-                    f"Estado inesperado (chat={chat_res.status_code}, ai={ai_res.status_code})"
-                ),
-            )
-            self.app.call_from_thread(status.update, " Error de conexión.")
+            for svc_name, res in (("chat-service", chat_res), ("ai-service", ai_res)):
+                if res.status_code == 200:
+                    self.app.call_from_thread(
+                        log.write, format_status_ok(f"{svc_name}: operativo (200 OK)")
+                    )
+                else:
+                    title, detail = ProxyClient.describe_error(res, context=svc_name)
+                    self.app.call_from_thread(
+                        log.write, format_status_err(f"{svc_name}: {title} — {detail}")
+                    )
+            self.app.call_from_thread(status.update, " Error parcial o servicio caído.")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         raw_text = event.value.strip()

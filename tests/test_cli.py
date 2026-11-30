@@ -146,6 +146,21 @@ def test_cli_parser():
     assert args_sim.mode == "geo"
     assert args_sim.country == "RU"
 
+    args_payload = parser.parse_args(["simulate", "payload"])
+    assert args_payload.command == "simulate"
+    assert args_payload.mode == "payload"
+
+    args_stop = parser.parse_args(["stop", "ai-service"])
+    assert args_stop.command == "stop"
+    assert args_stop.service == "ai-service"
+
+    args_start = parser.parse_args(["start", "chat-service"])
+    assert args_start.command == "start"
+    assert args_start.service == "chat-service"
+
+    args_health = parser.parse_args(["health"])
+    assert args_health.command == "health"
+
 
 @patch("cli.client.requests.get")
 def test_proxy_tester_security_headers(mock_get):
@@ -223,6 +238,10 @@ def test_nginx_configuration_structure():
     assert "location /api/chat/ws/" in proxy_conf
     assert "location /api/chat/" in proxy_conf
     assert "location /api/ai/" in proxy_conf
+    assert "error_page 413 /error_413;" in proxy_conf
+    assert "error_page 502 /error_502;" in proxy_conf
+    assert "error_page 503 /error_503;" in proxy_conf
+    assert "error_page 504 /error_504;" in proxy_conf
     assert "proxy_set_header X-Real-IP $remote_addr;" in headers_inc
     assert "proxy_set_header X-Country-Code $http_x_country_code;" in headers_inc
 
@@ -304,3 +323,52 @@ def test_build_proxy_config_from_inputs_and_simulate_parser():
 
     assert parse_simulate_args(["all", "geo"]) == ("all", "geo")
     assert parse_simulate_args(["geo", "--country", "RU"]) == ("geo", "RU")
+    assert parse_simulate_args(["payload"]) == ("payload", "KP")
+
+
+@patch("cli.manager.subprocess.run")
+@patch("cli.manager.shutil.which")
+def test_docker_manager_stop_and_start_service(mock_which, mock_run):
+    """Verify selective stop/start of a single service and invalid service rejection."""
+    mock_which.return_value = "/usr/bin/docker"
+    mock_run.return_value = subprocess.CompletedProcess(
+        ["docker", "compose", "stop", "ai-service"], 0, "", ""
+    )
+
+    assert DockerManager.stop_service("ai-service") == 0
+    assert DockerManager.start_service("ai-service") == 0
+    assert DockerManager.stop_service("nonexistent") == 1
+    assert DockerManager.start_service("nonexistent") == 1
+
+
+@patch("cli.client.requests.post")
+@patch("cli.client.requests.get")
+def test_proxy_tester_health_fault_isolation_and_payload_413(mock_get, mock_post):
+    """Verify live health check reports 502 fault isolation and payload simulation checks 413."""
+    tester = ProxyTester()
+
+    mock_gw_ok = MagicMock(status_code=200, text='{"status":"active"}')
+    mock_chat_ok = MagicMock(status_code=200, text='{"status":"healthy"}')
+    mock_ai_502 = MagicMock(
+        status_code=502,
+        text='{"error":"Bad Gateway","code":502,"message":"Upstream microservice is unreachable"}',
+        json=lambda: {
+            "error": "Bad Gateway",
+            "code": 502,
+            "message": "Upstream microservice is unreachable",
+        },
+    )
+    mock_get.side_effect = [mock_gw_ok, mock_chat_ok, mock_ai_502]
+
+    ok_health, health_lines = tester.check_health()
+    assert ok_health is False
+    assert any("HTTP 502" in line for line in health_lines)
+    assert any("Aislamiento de fallas" in line for line in health_lines)
+
+    mock_post.return_value = MagicMock(
+        status_code=413,
+        text='{"error":"Payload Too Large","code":413,"message":"Request body exceeds Reverse Proxy limit (5M)"}',
+    )
+    ok_payload, payload_lines = tester.simulate_attack(mode="payload")
+    assert ok_payload is True
+    assert any("REJECTED (413)" in line for line in payload_lines)

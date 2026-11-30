@@ -30,7 +30,7 @@ SERVER_CARDS: list[tuple[str, str, str, str]] = [
     ("5", "AUDIT LOGS", "Live Nginx traffic & TLS logs", "action_view_audit"),
     ("6", "SECURITY SUITE", "GeoIP & Rate Limiting (429)", "action_run_security"),
     ("7", "HEADERS INSPECTOR", "Client -> Nginx -> Upstream", "action_inspect_headers"),
-    ("8", "ATTACK SIMULATOR", "GeoIP, IP blacklist & DDoS", "action_simulate_attack"),
+    ("8", "ATTACK SIMULATOR", "GeoIP, IP, DDoS & Payload 413", "action_simulate_attack"),
     ("9", "FULL TEST SUITE", "7 end-to-end proxy checks", "action_run_tests"),
 ]
 
@@ -40,10 +40,23 @@ class ServerScreen(BaseTUIScreen):
 
     SCREEN_COMMANDS = [
         CommandSpec("/help", "Show available server commands", aliases=("help", "?")),
-        CommandSpec("/up", "Start Docker, Nginx & services (or 1)", aliases=("1", "up", "start")),
+        CommandSpec("/up", "Start Docker, Nginx & services (or 1)", aliases=("1", "up")),
         CommandSpec("/rebuild", "Rebuild images and start stack (or 2)", aliases=("2", "rebuild")),
-        CommandSpec("/down", "Stop and remove containers (or 3)", aliases=("3", "down", "stop")),
+        CommandSpec("/down", "Stop and remove containers (or 3)", aliases=("3", "down")),
+        CommandSpec(
+            "/stop",
+            "Stop single service (e.g. chat-service, ai-service) or stack",
+            args="[service]",
+            aliases=("stop",),
+        ),
+        CommandSpec(
+            "/start",
+            "Start single stopped service or full stack",
+            args="[service]",
+            aliases=("start",),
+        ),
         CommandSpec("/restart", "Restart stack or single service", args="[service]"),
+        CommandSpec("/health", "Check Gateway, chat & AI health (502/200)", aliases=("health",)),
         CommandSpec("/status", "Inspect Docker containers (or 4)", aliases=("4", "status", "ps")),
         CommandSpec("/audit", "Show recent Nginx audit logs (or 5)", aliases=("5", "audit")),
         CommandSpec("/logs", "Show container logs", args="[service]"),
@@ -52,14 +65,14 @@ class ServerScreen(BaseTUIScreen):
         ),
         CommandSpec(
             "/headers",
-            "Inspect live proxy & upstream headers (or 7)",
+            "Inspect live proxy, TLS & upstream headers (or 7)",
             args="[country]",
             aliases=("7", "headers", "inspect"),
         ),
         CommandSpec(
             "/simulate",
-            "Simulate attacks (geo, ip, ddos, all) (or 8)",
-            args="[geo|ip|ddos|all] [country]",
+            "Simulate attacks (geo, ip, ddos, payload, all) (or 8)",
+            args="[geo|ip|ddos|payload|all] [country]",
             aliases=("8", "simulate", "attack"),
         ),
         CommandSpec("/test", "Run 7 end-to-end proxy tests (or 9)", aliases=("9", "test", "tests")),
@@ -210,6 +223,64 @@ class ServerScreen(BaseTUIScreen):
         )
 
     @work(thread=True)
+    def action_stop_service(self, service: str) -> None:
+        svc = service.strip()
+        if svc not in DockerManager.VALID_SERVICES:
+            valid = ", ".join(DockerManager.VALID_SERVICES)
+            self.app.call_from_thread(
+                self.query_one(RichLog).write,
+                format_status_err(f"Servicio inválido '{escape(svc)}'. Usá: {valid}."),
+            )
+            return
+        self._run_compose(
+            f"Deteniendo servicio '{svc}' (aislamiento de fallas)",
+            ["stop", svc],
+            status_running=f"Deteniendo {svc}...",
+            status_done=f"Servicio '{svc}' detenido. Probá /health para ver el 502 gestionado.",
+        )
+
+    @work(thread=True)
+    def action_start_service(self, service: str) -> None:
+        svc = service.strip()
+        if svc not in DockerManager.VALID_SERVICES:
+            valid = ", ".join(DockerManager.VALID_SERVICES)
+            self.app.call_from_thread(
+                self.query_one(RichLog).write,
+                format_status_err(f"Servicio inválido '{escape(svc)}'. Usá: {valid}."),
+            )
+            return
+        self._run_compose(
+            f"Levantando servicio '{svc}'",
+            ["start", svc],
+            status_running=f"Iniciando {svc}...",
+            status_done=f"Servicio '{svc}' iniciado nuevamente.",
+        )
+
+    @work(thread=True)
+    def action_check_health(self) -> None:
+        log = self.query_one(RichLog)
+        status = self.query_one("#server_status", Label)
+        self.app.call_from_thread(status.update, " [•] Verificando salud de gateway y backends...")
+        self.app.call_from_thread(
+            log.write, format_section_header("Live Health & Fault Isolation Check")
+        )
+        try:
+            ok, lines = self.tester.check_health()
+            for line in lines:
+                self.app.call_from_thread(log.write, f"[{COLOR_FOREGROUND}]{escape(line)}[/]")
+            self.app.call_from_thread(
+                log.write,
+                format_status_ok("Gateway y microservicios saludables.")
+                if ok
+                else format_status_err("Uno o más servicios no están disponibles."),
+            )
+        except Exception as err:
+            self.app.call_from_thread(
+                log.write, format_system_event(f"Error en health check: {escape(str(err))}")
+            )
+        self.app.call_from_thread(status.update, " Health check finalizado.")
+
+    @work(thread=True)
     def action_restart_stack(self, service: str | None = None) -> None:
         args = ["restart", service] if service else ["restart"]
         target = service or "todos los servicios"
@@ -358,12 +429,24 @@ class ServerScreen(BaseTUIScreen):
             return
         cmd = parts[0].lower()
 
-        if cmd in ("1", "up", "start"):
+        if cmd in ("1", "up"):
             self.action_start_stack()
+        elif cmd == "start":
+            if len(parts) > 1:
+                self.action_start_service(parts[1])
+            else:
+                self.action_start_stack()
         elif cmd in ("2", "rebuild"):
             self.action_rebuild_stack()
-        elif cmd in ("3", "down", "stop"):
+        elif cmd in ("3", "down"):
             self.action_stop_stack()
+        elif cmd == "stop":
+            if len(parts) > 1:
+                self.action_stop_service(parts[1])
+            else:
+                self.action_stop_stack()
+        elif cmd == "health":
+            self.action_check_health()
         elif cmd == "restart":
             self.action_restart_stack(parts[1] if len(parts) > 1 else None)
         elif cmd in ("4", "status", "ps", "containers"):

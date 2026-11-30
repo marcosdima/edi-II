@@ -7,6 +7,8 @@ from .config import Colors
 class DockerManager:
     """Manages Docker Compose container lifecycle and inspection."""
 
+    VALID_SERVICES: tuple[str, ...] = ("reverse-proxy", "chat-service", "ai-service")
+
     @staticmethod
     def _check_docker() -> bool:
         """Verifies if docker and docker-compose are available."""
@@ -65,6 +67,44 @@ class DockerManager:
             print(Colors.ok("Containers stopped."))
         else:
             print(Colors.err("Failed to stop containers."))
+        return proc.returncode
+
+    @classmethod
+    def stop_service(cls, service: str) -> int:
+        """Stops a single container without tearing down the rest of the stack."""
+        svc = service.strip()
+        if svc not in cls.VALID_SERVICES:
+            print(
+                Colors.err(
+                    f"Unknown service '{svc}'. Valid services: {', '.join(cls.VALID_SERVICES)}."
+                )
+            )
+            return 1
+        print(Colors.info(f"Stopping service '{svc}' (keeping proxy/other services running)..."))
+        proc = cls.run_compose_cmd(["stop", svc])
+        if proc.returncode == 0:
+            print(Colors.ok(f"Service '{svc}' stopped."))
+        else:
+            print(Colors.err(f"Failed to stop service '{svc}'."))
+        return proc.returncode
+
+    @classmethod
+    def start_service(cls, service: str) -> int:
+        """Starts a previously stopped single container."""
+        svc = service.strip()
+        if svc not in cls.VALID_SERVICES:
+            print(
+                Colors.err(
+                    f"Unknown service '{svc}'. Valid services: {', '.join(cls.VALID_SERVICES)}."
+                )
+            )
+            return 1
+        print(Colors.info(f"Starting service '{svc}'..."))
+        proc = cls.run_compose_cmd(["start", svc])
+        if proc.returncode == 0:
+            print(Colors.ok(f"Service '{svc}' started."))
+        else:
+            print(Colors.err(f"Failed to start service '{svc}'."))
         return proc.returncode
 
     @classmethod

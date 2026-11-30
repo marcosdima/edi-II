@@ -78,6 +78,29 @@ class ProxyClient:
         except requests.RequestException:
             return None
 
+    def post_raw(
+        self,
+        endpoint: str,
+        body: bytes | str,
+        *,
+        content_type: str = "application/octet-stream",
+        timeout: int = 15,
+        headers: dict[str, str] | None = None,
+    ) -> requests.Response | None:
+        """Send a raw POST request body (used e.g. to test 413 Payload Too Large)."""
+        url = f"{self.config.full_https_url}{endpoint}"
+        merged = self._merge_headers({"Content-Type": content_type, **(headers or {})})
+        try:
+            return requests.post(
+                url,
+                data=body,
+                headers=merged,
+                verify=False,
+                timeout=timeout,
+            )
+        except requests.RequestException:
+            return None
+
     @staticmethod
     def safe_json(res: requests.Response | None) -> dict[str, Any]:
         """Safely parse a JSON response into a dictionary."""
@@ -88,3 +111,52 @@ class ProxyClient:
             return data if isinstance(data, dict) else {}
         except (ValueError, requests.exceptions.JSONDecodeError):
             return {}
+
+    @classmethod
+    def describe_error(cls, res: requests.Response | None, context: str = "") -> tuple[str, str]:
+        """Return a user-friendly (title, detail) pair for managed Nginx/upstream HTTP errors."""
+        if res is None:
+            detail = "No se pudo conectar al Reverse Proxy."
+            if context:
+                detail = f"{detail} ({context})"
+            return "Error de conexión", detail
+
+        data = cls.safe_json(res)
+        proxy_msg = str(data.get("message") or data.get("error") or "").strip()
+        code = res.status_code
+
+        titles: dict[int, tuple[str, str]] = {
+            403: (
+                "Acceso bloqueado (403)",
+                "El proxy reverso rechazó la petición por política de seguridad (GeoIP o IP blacklist).",
+            ),
+            413: (
+                "Payload demasiado grande (413)",
+                "La solicitud supera el límite permitido por el proxy reverso (5M).",
+            ),
+            429: (
+                "Límite de tráfico excedido (429)",
+                "El proxy reverso limitó la solicitud por rate limiting.",
+            ),
+            502: (
+                "Servicio caído / Bad Gateway (502)",
+                "El microservicio interno no responde detrás del proxy reverso.",
+            ),
+            503: (
+                "Servicio no disponible (503)",
+                "El microservicio interno no está disponible temporalmente.",
+            ),
+            504: (
+                "Timeout del backend (504)",
+                "El microservicio interno tardó demasiado en responder.",
+            ),
+        }
+        title, default_detail = titles.get(
+            code,
+            (
+                f"Error HTTP {code}",
+                f"El servidor respondió HTTP {code}" + (f" en {context}." if context else "."),
+            ),
+        )
+        detail = proxy_msg or default_detail
+        return title, detail
