@@ -33,9 +33,10 @@ Configurado en `nginx/nginx.conf` y `nginx/conf.d/`, el proxy concentra toda la 
 
 - **Arranque y disponibilidad**: `reverse-proxy` es el único contenedor con puertos expuestos (`80` y `443`). En Docker Compose depende de que `chat-service` y `ai-service` superen sus healthchecks (`service_healthy`) antes de iniciar, evitando enrutar tráfico hacia backends todavía no disponibles.
 - **Redirección HTTP y terminación TLS**: todo tráfico recibido en el puerto `80` recibe un `301 Moved Permanently` hacia HTTPS. En el puerto `443`, Nginx realiza la terminación `TLSv1.2`/`TLSv1.3` usando un certificado autofirmado generado en el build (`localhost` / `127.0.0.1`), descargando a los backends del cifrado.
-- **Hardening**: oculta la versión de Nginx (`server_tokens off`), limita el tamaño máximo del payload entrante a `5M` e inyecta cabeceras de seguridad (`X-Frame-Options`, `X-Content-Type-Options`, `X-XSS-Protection`, `Referrer-Policy`) en todas las respuestas.
+- **Hardening**: oculta la versión de Nginx (`server_tokens off`), limita el tamaño máximo del payload entrante a `5M` (respondiendo `413 Payload Too Large` en JSON si se supera) e inyecta cabeceras de seguridad (`X-Frame-Options`, `X-Content-Type-Options`, `X-XSS-Protection`, `Referrer-Policy`) en todas las respuestas.
 - **Control de acceso perimetral (`403 Forbidden`)**: evalúa cada petición antes de enrutarla. Bloquea solicitudes cuyo encabezado `X-Country-Code` coincida con `{KP, RU, IR, BLOCKED}`, las que provengan de las IPs `198.51.100.1` o `203.0.113.1`, o las que incluyan la cabecera de prueba `X-Simulate-Blocked-IP: 1`.
 - **Rate limiting (`429 Too Many Requests`)**: aplica límites diferenciados por IP según el costo del backend: `10 req/s` (burst `20`) para `/api/chat/` y `/api/chat/ws/`, y `5 req/s` (burst `10`) para `/api/ai/`.
+- **Aislamiento de fallas y errores gestionados (`502/503/504`)**: si uno de los microservicios internos cae o no responde a tiempo, Nginx permanece operativo y devuelve una respuesta JSON controlada (`502 Bad Gateway`, `503 Service Unavailable` o `504 Gateway Timeout`) en lugar de exponer páginas HTML por defecto, mientras el resto de los servicios sigue funcionando.
 - **Reenvío de cabeceras y auditoría**: inyecta `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto` y `X-Country-Code` hacia los upstreams para preservar el contexto del cliente original. Además, registra cada solicitud en formato `audit_log` con IP origen, código de estado, protocolo TLS, país y latencias de proxy y upstream.
 
 ### Enrutamiento
@@ -148,11 +149,13 @@ python3 cli.py
 | Comando | Descripción |
 | :--- | :--- |
 | `python3 cli.py up --build` / `down` / `status` | Levanta, detiene o muestra el estado del stack Docker |
+| `python3 cli.py stop <servicio>` / `start <servicio>` | Da de baja o vuelve a levantar un único backend (`chat-service` o `ai-service`) sin tirar Nginx |
+| `python3 cli.py health` | Verifica en paralelo el estado de Gateway, `chat-service` y `ai-service` (útil para demostrar aislamiento de fallas y `502`) |
 | `python3 cli.py test` | Ejecuta la suite completa de verificación E2E contra el proxy |
 | `python3 cli.py redirect` / `gateway` | Verifica la redirección `80 -> 443` y el endpoint raíz `GET /` |
 | `python3 cli.py security` | Prueba cabeceras de seguridad, bloqueos `403` y rate limiting `429` |
-| `python3 cli.py headers AR` | Muestra las cabeceras reenviadas por Nginx hacia los backends |
-| `python3 cli.py simulate all --country KP` | Simula bloqueo por país, IP bloqueada y ráfaga de requests |
+| `python3 cli.py headers AR` | Muestra el handshake TLS y las cabeceras reenviadas por Nginx hacia los backends |
+| `python3 cli.py simulate all --country KP` | Simula bloqueo por país (`geo`), IP bloqueada (`ip`), ráfaga (`ddos`) y payload >5 MB (`payload` -> `413`) |
 | `python3 cli.py audit --tail 25` | Muestra las últimas entradas del log de auditoría de Nginx |
 | `python3 cli.py chat -u marcos` | Abre el cliente interactivo de chat |
 | `python3 cli.py ai "Qué es un reverse proxy?"` | Envía una consulta directa a `ai-service` |
@@ -164,3 +167,13 @@ python3 cli.py
 ```
 
 También disponibles vía `Makefile`: `make check`, `make format`, `make lint`, `make typecheck` y `make test`.
+
+---
+
+## Conceptos clave
+
+- **HTTP vs. HTTPS**: **HTTP** transmite solicitudes y respuestas en texto plano, por lo que cualquier intermediario en la red puede leer o modificar el tráfico. **HTTPS** es HTTP encapsulado dentro de una conexión **TLS**, protegiendo los datos en tránsito. Por eso el proxy redirige automáticamente todo tráfico del puerto `80` (HTTP) al `443` (HTTPS) con `301 Moved Permanently`.
+- **TLS (Transport Layer Security)**: protocolo criptográfico (sucesor de SSL) que brinda tres garantías: **confidencialidad** (el tráfico viaja cifrado), **integridad** (detecta manipulaciones en tránsito) y **autenticación** (verifica la identidad del servidor). En esta arquitectura Nginx realiza **terminación TLS**: descifra las conexiones en el borde y se comunica en HTTP simple con los microservicios dentro de la red privada de Docker, simplificando su configuración y centralizando la seguridad.
+- **¿Por qué se usan certificados digitales?**: durante el *TLS handshake*, el servidor presenta un certificado X.509 que asocia su identidad (por ejemplo, `localhost` o un dominio público) con su clave pública. Sin un certificado, un atacante podría interceptar la conexión (*Man-in-the-Middle*) y hacerse pasar por el servidor. En producción los certificados los firma una **Autoridad Certificadora (CA)** confiable (como Let's Encrypt); en este entorno local se genera un **certificado autofirmado** para cifrar el tráfico sin depender de un dominio público.
+- **Proxy Reverso**: intermediario ubicado del lado del servidor que recibe las peticiones de los clientes y las distribuye hacia servicios internos ocultos. A diferencia de un *proxy directo* (que protege o filtra a los clientes hacia Internet), el proxy reverso protege y desacopla los servidores: oculta su topología, centraliza TLS, aplica control de acceso (`403`), rate limiting (`429`), auditoría y responde errores gestionados (`502/503/504`) si un backend falla.
+- **WebSockets (`WS` / `WSS`)**: protocolo que permite comunicación bidireccional y persistente sobre una única conexión TCP (usado en el chat en tiempo real). Comienza con una negociación HTTP (`Upgrade: websocket`) y, cuando corre sobre TLS, utiliza el esquema `WSS`. Nginx debe reenviar explícitamente las cabeceras `Upgrade` y `Connection` y mantener timeouts extendidos para no cerrar sesiones activas.
