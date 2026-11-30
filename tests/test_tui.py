@@ -12,7 +12,20 @@ from cli.tui.inbox_screen import InboxScreen, NewConversationModal, UserChip
 from cli.tui.main_screen import MainScreen
 from cli.tui.role_screen import RoleSelectScreen
 from cli.tui.server_screen import ServerScreen
-from cli.tui.theme import format_card, format_chat_message, format_dot_matrix, format_system_event
+from cli.tui.theme import (
+    COLOR_ERROR,
+    COLOR_INFO,
+    COLOR_SUCCESS,
+    COLOR_WARNING,
+    format_card,
+    format_chat_message,
+    format_container_ps_output,
+    format_docker_compose_output,
+    format_dot_matrix,
+    format_log_line,
+    format_nginx_audit_lines,
+    format_system_event,
+)
 
 
 def test_theme_formatting():
@@ -643,3 +656,230 @@ def test_client_connect_error_shows_expandable_toast():
                 assert body_widget.display is True
 
     asyncio.run(_test())
+
+
+def test_log_formatters_docker_audit_and_security():
+    """Verify semantic log formatters for docker ps, compose, nginx audit, and security tests."""
+    # Container ps JSON formatting
+    ps_json = (
+        '{"Service":"reverse-proxy","State":"running","Health":"","Status":"Up 2 minutes",'
+        '"Publishers":[{"PublishedPort":80,"TargetPort":80},{"PublishedPort":443,"TargetPort":443}]}\n'
+        '{"Service":"chat-service","State":"running","Health":"healthy","Status":"Up 2 minutes (healthy)","Publishers":[]}'
+    )
+    ps_lines = format_container_ps_output(ps_json)
+    assert any("reverse-proxy" in line and ":80→80, :443→443" in line for line in ps_lines)
+    assert any(
+        "chat-service" in line and "HEALTHY" in line and "interno :8000" in line
+        for line in ps_lines
+    )
+
+    # Docker compose up output cleanup & semantic colors
+    up_lines = format_docker_compose_output(
+        "[+] Running 2/2\n ✔ Container chat-service Started\n ✗ Error starting ai-service\n"
+    )
+    assert any(COLOR_SUCCESS in line and "Started" in line for line in up_lines)
+    assert any(COLOR_ERROR in line and "Error" in line for line in up_lines)
+
+    # Nginx audit log formatting
+    audit_raw = (
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:12 +0000] "GET /api/chat/health HTTP/1.1" '
+        'status=200 bytes=45 rt=0.002 urt="0.001" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="AR" ua="test"\n'
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:13 +0000] "GET /api/ai/health HTTP/1.1" '
+        'status=429 bytes=72 rt=0.000 urt="-" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="KP" ua="test"'
+    )
+    audit_lines = format_nginx_audit_lines(audit_raw)
+    assert len(audit_lines) == 2
+    assert (
+        COLOR_SUCCESS in audit_lines[0]
+        and "[200]" in audit_lines[0]
+        and "TLSv1.3" in audit_lines[0]
+    )
+    assert (
+        COLOR_WARNING in audit_lines[1] and "[429]" in audit_lines[1] and "geo=KP" in audit_lines[1]
+    )
+
+    # Tester log line formatting
+    assert COLOR_INFO in format_log_line("─── Test 6: Perimeter Access Control ───")
+    assert COLOR_SUCCESS in format_log_line("✓ Geo-blocked request rejected with HTTP 403")
+    assert COLOR_ERROR in format_log_line("✗ Expected 403 Forbidden, got 200")
+    assert COLOR_WARNING in format_log_line("[GeoIP] GET /api/chat/health ➔ BLOCKED (403)")
+
+
+def test_proxy_tester_emits_security_output_to_tui_sink():
+    """Verify ProxyTester streams security test lines to its custom output callback."""
+    from cli.tester import ProxyTester
+
+    captured: list[str] = []
+    tester = ProxyTester(output=captured.append)
+
+    with patch("cli.client.requests.get") as mock_get:
+        mock_get.return_value = MagicMock(
+            status_code=200,
+            headers={
+                "Server": "nginx",
+                "X-Frame-Options": "SAMEORIGIN",
+                "X-Content-Type-Options": "nosniff",
+                "X-XSS-Protection": "1; mode=block",
+            },
+        )
+        assert tester.test_security_headers() is True
+
+    assert any("Cabeceras de Seguridad" in line for line in captured)
+    assert any("X-Frame-Options" in line for line in captured)
+
+
+def test_server_screen_has_six_cards_and_step_by_step_run_all():
+    """Verify ServerScreen unified test entrypoint (6 cards) and step_wait pause/cancel in run_all."""
+    from cli.tester import ProxyTester
+    from cli.tui.server_screen import SERVER_CARDS
+
+    assert len(SERVER_CARDS) == 6
+    assert SERVER_CARDS[-1][0] == "6"
+    assert SERVER_CARDS[-1][3] == "action_run_tests"
+
+    captured: list[str] = []
+    pauses: list[tuple[int, int, str]] = []
+    tester = ProxyTester(output=captured.append)
+
+    def _step_wait(idx: int, total: int, next_name: str) -> bool:
+        pauses.append((idx, total, next_name))
+        # Advance after step 1, cancel after step 2
+        return idx < 2
+
+    with (
+        patch.object(tester, "test_http_redirect", return_value=True),
+        patch.object(tester, "test_gateway_root", return_value=True),
+        patch.object(tester, "test_chat_service", return_value=True) as mock_chat,
+    ):
+        ok = tester.run_all(step_wait=_step_wait)
+
+    assert ok is False
+    assert len(pauses) == 2
+    assert pauses[0][0] == 1 and pauses[0][1] == 7
+    assert pauses[1][0] == 2 and pauses[1][1] == 7
+    mock_chat.assert_not_called()
+    assert any("[1/7]" in line for line in captured)
+    assert any("[2/7]" in line for line in captured)
+    assert any("Probar manual: curl -i " in line for line in captured)
+
+
+def test_copy_command_bar_copies_on_click():
+    """Verify CopyCommandBar appears on set_command and copies the command when clicked."""
+    from cli.tui.copy_bar import CopyCommandBar
+
+    async def _test():
+        screen = ServerScreen(auto_start=False)
+        app = ProxyApp(initial_screen=screen)
+        with (
+            patch.object(app, "copy_to_clipboard") as mock_osc52,
+            patch("cli.tui.copy_bar.copy_text_to_system_clipboard", return_value=True) as mock_sys,
+        ):
+            async with app.run_test() as pilot:
+                bar = screen.query_one("#server_copy_bar", CopyCommandBar)
+                assert bar.display is False
+
+                bar.set_command("curl -k -i https://localhost/")
+                await pilot.pause()
+                assert bar.display is True
+
+                await pilot.click("#server_copy_bar")
+                await pilot.pause()
+                mock_osc52.assert_called_once_with("curl -k -i https://localhost/")
+                mock_sys.assert_called_once_with("curl -k -i https://localhost/")
+                assert bar.has_class("copied") is True
+                assert bar._copied_timer is not None
+                # Focus is restored to Input so Enter immediately advances paused tests
+                assert isinstance(app.focused, Input)
+
+                # Setting a new command cancels the previous timer
+                bar.set_command("curl -k -I https://localhost/")
+                await pilot.pause()
+                assert bar._copied_timer is None
+                assert bar.has_class("copied") is False
+
+                screen._waiting_for_step = True
+                screen._step_event.clear()
+                await pilot.press("enter")
+                await pilot.pause()
+                assert screen._step_event.is_set() is True
+
+                # Typing 'q' while tests are running cancels suite without popping ServerScreen
+                screen._tests_running = True
+                screen._waiting_for_step = False
+                screen._step_cancelled = False
+                screen._cancel_event.clear()
+                inp = screen.query_one(Input)
+                inp.value = "q"
+                await pilot.press("enter")
+                await pilot.pause()
+                assert screen._step_cancelled is True
+                assert screen._cancel_event.is_set() is True
+                assert app.screen is screen
+                screen._tests_running = False
+
+                screen.action_clear_log()
+                await pilot.pause()
+                assert bar.display is False
+
+    asyncio.run(_test())
+
+
+def test_step_loader_animation_lifecycle_and_hooks():
+    """Verify TestStepLoader tracks pass/fail dots, hides cleanly, and run_all invokes step hooks."""
+    from cli.tester import ProxyTester
+    from cli.tui.step_loader import TestStepLoader, format_step_dots
+
+    dots = format_step_dots(2, 7)
+    assert dots.count("●") == 2
+    assert dots.count("○") == 5
+
+    # Failed step 1 must stay red when step 2 starts
+    dots_failed = format_step_dots(2, 7, results={1: False})
+    assert COLOR_ERROR in dots_failed
+    assert COLOR_INFO in dots_failed
+
+    async def _test():
+        screen = ServerScreen(auto_start=False)
+        app = ProxyApp(initial_screen=screen)
+        async with app.run_test() as pilot:
+            loader = screen.query_one("#server_step_loader", TestStepLoader)
+            assert loader.display is False
+
+            loader.start_step(1, 7, "HTTP -> HTTPS Redirection")
+            await pilot.pause()
+            assert loader.display is True
+            assert loader._timer is not None
+
+            loader.finish_step(False)
+            await pilot.pause()
+            assert loader._timer is None
+            assert loader.has_class("step-err") is True
+            assert loader._step_results == {1: False}
+
+            loader.start_step(2, 7, "Gateway Root Endpoint")
+            await pilot.pause()
+            assert loader._step_results == {1: False}
+
+            screen.action_clear_log()
+            await pilot.pause()
+            assert loader.display is False
+            assert loader._step_results == {}
+
+    asyncio.run(_test())
+
+    started: list[tuple[int, int, str]] = []
+    ended: list[tuple[int, int, str, bool, str]] = []
+    tester = ProxyTester(output=lambda _line: None)
+    with (
+        patch.object(tester, "test_http_redirect", return_value=True),
+        patch.object(tester, "test_gateway_root", return_value=True),
+    ):
+        tester.run_all(
+            step_wait=lambda idx, _total, _next: idx < 1,
+            on_step_start=lambda idx, total, name: started.append((idx, total, name)),
+            on_step_end=lambda idx, total, name, passed, cmd: ended.append(
+                (idx, total, name, passed, cmd)
+            ),
+        )
+    assert len(started) == 1 and started[0][0] == 1
+    assert len(ended) == 1 and ended[0][3] is True and "curl -i" in ended[0][4]
