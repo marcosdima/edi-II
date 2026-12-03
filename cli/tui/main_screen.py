@@ -33,29 +33,52 @@ from .theme import (
     format_status_err,
     format_status_ok,
     format_system_event,
+    parse_nginx_filter,
 )
 
 DASHBOARD_CARDS: list[tuple[str, str, str, str]] = [
     ("1", "SALAS DE CHAT", "Mensajería multiusuario y directivas", "action_open_chat"),
     ("2", "ASISTENTE IA", "Groq LLM y modo fallback offline", "action_open_ai"),
     ("3", "SEGURIDAD", "GeoIP, cabeceras y Rate Limiting (429)", "action_run_security"),
-    ("4", "LOGS AUDITORÍA", "Tráfico Nginx, TLS y códigos HTTP", "action_view_audit"),
+    ("4", "REGISTROS NGINX", "Últimas conexiones e intentos", "action_view_audit"),
     ("5", "CONTENEDORES", "Estado y salud de Docker Compose", "action_view_containers"),
-    ("6", "SUITE DE TESTS", "7 pruebas paso a paso del proxy", "action_run_tests"),
+    ("6", "SUITE DE TESTS", "5 pruebas del proxy paso a paso", "action_run_tests"),
 ]
 
 
 class MenuCard(Static):
     """Clickable compact dashboard card matching the InboxScreen card aesthetic."""
 
-    def __init__(self, shortcut: str, title: str, description: str, action_name: str) -> None:
-        content = (
-            f"[bold {COLOR_PRIMARY}][{shortcut}][/] "
-            f"[bold {COLOR_FOREGROUND}]{escape(title)}[/] "
-            f"[dim {COLOR_MUTED}]• {escape(description)}[/]"
-        )
-        super().__init__(content, classes="conv-card menu-card")
+    def __init__(
+        self,
+        shortcut: str,
+        title: str,
+        description: str,
+        action_name: str,
+        *,
+        id: str | None = None,
+        extra_classes: str = "",
+    ) -> None:
+        self.shortcut = shortcut
+        self.card_title = title
+        self.description = description
         self.action_name = action_name
+        classes = f"conv-card menu-card {extra_classes}".strip()
+        super().__init__(self._format_content(title, description), id=id, classes=classes)
+
+    def _format_content(self, title: str, description: str) -> str:
+        return (
+            f"[bold {COLOR_PRIMARY}][{self.shortcut}][/] "
+            f"[bold {COLOR_FOREGROUND}]{escape(title)}[/]\n"
+            f"[dim {COLOR_MUTED}]{escape(description)}[/]"
+        )
+
+    def set_content(self, title: str, description: str, *, active: bool = False) -> None:
+        """Update card title, description, and active highlight state."""
+        self.card_title = title
+        self.description = description
+        self.set_class(active, "menu-card-active")
+        self.update(self._format_content(title, description))
 
     def on_click(self) -> None:
         """Trigger the card's associated screen action on mouse click."""
@@ -85,11 +108,16 @@ class MainScreen(BaseTUIScreen):
             aliases=("simulate", "attack"),
         ),
         CommandSpec(
-            "/audit", "Ver últimos logs de auditoría de Nginx (o 4)", aliases=("4", "audit")
+            "/nginx",
+            "Ver conexiones en Nginx (sin /health; o: all, health, 403, 429, texto)",
+            args="[filtro|all]",
+            aliases=("4", "nginx", "audit"),
         ),
         CommandSpec("/status", "Ver contenedores Docker (o 5)", aliases=("5", "status", "ps")),
         CommandSpec(
-            "/test", "Ejecutar 7 pruebas paso a paso (o 6)", aliases=("6", "test", "tests")
+            "/test",
+            "Ejecutar 5 pruebas del proxy paso a paso (o 6)",
+            aliases=("6", "test", "tests"),
         ),
         CommandSpec("/clear", "Limpiar consola de salida", aliases=("clear", "cls")),
         CommandSpec("/exit", "Salir de la aplicación", aliases=("exit", "quit", "q")),
@@ -99,10 +127,11 @@ class MainScreen(BaseTUIScreen):
         Binding("1", "open_chat", "Chat", show=False),
         Binding("2", "open_ai", "AI", show=False),
         Binding("3", "run_security", "Security", show=False),
-        Binding("4", "view_audit", "Audit", show=False),
+        Binding("4", "view_audit", "Nginx", show=False),
         Binding("5", "view_containers", "Containers", show=False),
         Binding("6", "run_tests", "Test", show=False),
         Binding("ctrl+l", "clear_log", "Clear", show=False),
+        Binding("ctrl+y", "copy_command", "Copy Cmd", show=False),
         Binding("escape", "exit_app", "Exit", show=False),
         Binding("ctrl+q", "exit_app", "Quit", show=False),
     ]
@@ -217,11 +246,24 @@ class MainScreen(BaseTUIScreen):
         yield self.compose_bottom_panel(
             placeholder="Seleccioná [1-6], clickeá una tarjeta o escribí /help, /headers, /simulate...",
             status_text=" [1-6] Módulos  •  Escribí / para comandos  •  [Ctrl+L] Limpiar  •  [Esc] Salir",
+            compact_status_text=" [1-6] Módulos  •  / Comandos  •  [Ctrl+L] Limpiar  •  [Esc] Salir",
             input_id="main_input",
             status_id="main_status",
         )
 
+    def on_responsive_resize(self, width: int, height: int) -> None:
+        self.sync_dashboard_hero(
+            self,
+            title="GATEWAY PROXY REVERSO",
+            full_subtitle="Seleccioná una tarjeta o escribí un comando  •  Escribí / para ver opciones",
+            compact_subtitle="Seleccioná una tarjeta o escribí /",
+            esc_label="Salir",
+            width=width,
+            height=height,
+        )
+
     def on_mount(self) -> None:
+        super().on_mount()
         self.query_one(Input).focus()
         log = self.query_one(RichLog)
         log.write(
@@ -233,6 +275,12 @@ class MainScreen(BaseTUIScreen):
         self.query_one(RichLog).clear()
         self.query_one("#main_copy_bar", CopyCommandBar).clear_command()
         self.query_one("#main_step_loader", TestStepLoader).hide_loader()
+
+    def action_copy_command(self) -> None:
+        """Copy active manual test command to clipboard."""
+        bar = self.query_one("#main_copy_bar", CopyCommandBar)
+        if bar.command:
+            bar.copy_now()
 
     def action_open_chat(self) -> None:
         user = getattr(self.app, "current_user", "marcos")
@@ -278,7 +326,14 @@ class MainScreen(BaseTUIScreen):
 
         self.app.call_from_thread(status.update, " Security tests completed. Ready.")
 
-    def _run_docker_command(self, header: str, args: list[str], mode: str = "compose") -> None:
+    def _run_docker_command(
+        self,
+        header: str,
+        args: list[str],
+        mode: str = "compose",
+        *,
+        nginx_filter: str = "",
+    ) -> None:
         """Execute a docker compose subcommand and stream its formatted output to the log."""
         log = self.query_one(RichLog)
         self._set_log_badge("RUNNING...", COLOR_INFO)
@@ -294,7 +349,10 @@ class MainScreen(BaseTUIScreen):
             if mode == "ps":
                 formatted = format_container_ps_output(output)
             elif mode == "audit":
-                formatted = format_nginx_audit_lines(output)
+                exclude_health, query, _ = parse_nginx_filter(nginx_filter)
+                formatted = format_nginx_audit_lines(
+                    output, limit=15, exclude_health=exclude_health, query=query
+                )
             else:
                 formatted = format_docker_compose_output(output)
             for line in formatted:
@@ -310,11 +368,13 @@ class MainScreen(BaseTUIScreen):
             self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
 
     @work(thread=True)
-    def action_view_audit(self) -> None:
+    def action_view_audit(self, raw_filter: str = "") -> None:
+        _, _, filter_label = parse_nginx_filter(raw_filter)
         self._run_docker_command(
-            "Recent Nginx Audit Logs (last 15 entries)",
-            ["logs", "--tail=15", "reverse-proxy"],
+            f"Últimos Registros de Nginx ({filter_label})",
+            ["logs", "--tail=300", "reverse-proxy"],
             mode="audit",
+            nginx_filter=raw_filter,
         )
 
     @work(thread=True)
@@ -398,11 +458,11 @@ class MainScreen(BaseTUIScreen):
             self._step_cancelled = False
             self._cancel_event.clear()
 
-        self._set_log_badge("TEST 1/7...", COLOR_INFO)
-        self._safe_ui(self._ui_set_status, " [•] Running 7 end-to-end tests step-by-step...")
+        self._set_log_badge("TEST 1/5...", COLOR_INFO)
+        self._safe_ui(self._ui_set_status, " [•] Ejecutando 5 tests del proxy paso a paso...")
         self._safe_ui(
             self._ui_write_log,
-            format_section_header("Running 7 End-to-End Proxy Verification Tests"),
+            format_section_header("Running 5 Proxy Verification Tests"),
         )
 
         try:
@@ -419,12 +479,12 @@ class MainScreen(BaseTUIScreen):
             else:
                 self._safe_ui(
                     self._ui_write_log,
-                    format_status_ok("All 7 verification tests passed!")
+                    format_status_ok("All 5 proxy verification tests passed!")
                     if all_ok
                     else format_status_err("Some tests failed."),
                 )
                 self._set_log_badge(
-                    "7/7 PASSED  •  [Ctrl+L] Clear" if all_ok else "FAILED  •  [Ctrl+L] Clear",
+                    "5/5 PASSED  •  [Ctrl+L] Clear" if all_ok else "FAILED  •  [Ctrl+L] Clear",
                     COLOR_SUCCESS if all_ok else COLOR_ERROR,
                 )
         except Exception as err:
@@ -489,7 +549,9 @@ class MainScreen(BaseTUIScreen):
             if ok:
                 self.app.call_from_thread(
                     log.write,
-                    format_status_ok("Attack simulation completed (type /audit to inspect logs)."),
+                    format_status_ok(
+                        "Attack simulation completed (type /nginx to inspect records)."
+                    ),
                 )
             else:
                 self.app.call_from_thread(
@@ -565,8 +627,8 @@ class MainScreen(BaseTUIScreen):
         elif cmd in ("simulate", "attack"):
             mode, country = parse_simulate_args(parts[1:])
             self.action_simulate_attack(mode=mode, country=country)
-        elif cmd in ("4", "audit"):
-            self.action_view_audit()
+        elif cmd in ("4", "nginx", "audit"):
+            self.action_view_audit(" ".join(parts[1:]).strip())
         elif cmd in ("5", "status", "ps", "containers"):
             self.action_view_containers()
         elif cmd in ("6", "test", "tests"):

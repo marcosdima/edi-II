@@ -13,8 +13,9 @@ from textual.widgets import Input, Label, RichLog, Static
 from ..config import ProxyConfig, parse_simulate_args
 from ..manager import DockerManager
 from ..tester import ProxyTester
+from ..tunnel import NgrokTunnelManager
 from .base_screen import BaseTUIScreen, CommandSpec
-from .copy_bar import CopyCommandBar
+from .copy_bar import CopyCommandBar, copy_text_to_system_clipboard
 from .main_screen import MenuCard
 from .step_loader import TestStepLoader
 from .theme import (
@@ -32,6 +33,7 @@ from .theme import (
     format_status_err,
     format_status_ok,
     format_system_event,
+    parse_nginx_filter,
 )
 
 SERVER_CARDS: list[tuple[str, str, str, str]] = [
@@ -39,8 +41,9 @@ SERVER_CARDS: list[tuple[str, str, str, str]] = [
     ("2", "RECONSTRUIR", "docker compose up -d --build", "action_rebuild_stack"),
     ("3", "DETENER STACK", "docker compose down", "action_stop_stack"),
     ("4", "CONTENEDORES", "Estado y salud del stack", "action_view_containers"),
-    ("5", "LOGS AUDITORÍA", "Tráfico Nginx, TLS y códigos HTTP", "action_view_audit"),
-    ("6", "SUITE DE TESTS", "7 pruebas paso a paso", "action_run_tests"),
+    ("5", "REGISTROS NGINX", "Últimas conexiones e intentos", "action_view_audit"),
+    ("6", "SUITE DE TESTS", "5 pruebas del proxy paso a paso", "action_run_tests"),
+    ("7", "TÚNEL INTERNET", "Publicar proxy con ngrok", "action_toggle_tunnel"),
 ]
 
 
@@ -58,12 +61,20 @@ class ServerScreen(BaseTUIScreen):
             "/status", "Ver estado de los contenedores Docker (o 4)", aliases=("4", "status", "ps")
         ),
         CommandSpec(
-            "/audit", "Ver últimos logs de auditoría de Nginx (o 5)", aliases=("5", "audit")
+            "/nginx",
+            "Ver conexiones en Nginx (sin /health; o: all, health, 403, 429, texto)",
+            args="[filtro|all]",
+            aliases=("5", "nginx", "audit"),
         ),
         CommandSpec(
             "/test",
-            "Ejecutar 7 pruebas del proxy y seguridad paso a paso (o 6)",
+            "Ejecutar 5 pruebas del proxy paso a paso (o 6)",
             aliases=("6", "test", "tests"),
+        ),
+        CommandSpec(
+            "/tunnel",
+            "Abrir/cerrar túnel público a Internet con ngrok (o 7)",
+            aliases=("7", "tunnel", "ngrok"),
         ),
         CommandSpec(
             "/stop",
@@ -104,16 +115,22 @@ class ServerScreen(BaseTUIScreen):
         Binding("2", "rebuild_stack", "Rebuild", show=False),
         Binding("3", "stop_stack", "Stop", show=False),
         Binding("4", "view_containers", "Containers", show=False),
-        Binding("5", "view_audit", "Audit", show=False),
+        Binding("5", "view_audit", "Nginx", show=False),
         Binding("6", "run_tests", "Tests", show=False),
+        Binding("7", "toggle_tunnel", "Tunnel", show=False),
         Binding("ctrl+l", "clear_log", "Clear", show=False),
+        Binding("ctrl+y", "copy_command", "Copy Cmd", show=False),
         Binding("escape", "go_back", "Back", show=False),
     ]
 
     def __init__(self, config: ProxyConfig | None = None, auto_start: bool = True) -> None:
         super().__init__(config=config)
+        self.add_class("server-screen")
         self.auto_start = auto_start
         self.tester = ProxyTester(config=self.config, output=self._emit_tester_line)
+        self.tunnel = NgrokTunnelManager()
+        self._tunnel_lock = threading.Lock()
+        self._tunnel_busy = False
         self._step_lock = threading.Lock()
         self._step_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -190,13 +207,22 @@ class ServerScreen(BaseTUIScreen):
         )
         yield Static(
             f"[bold {COLOR_PRIMARY}]CONTROL DEL SERVIDOR[/]\n"
-            f"[dim {COLOR_MUTED}]Gestioná Docker, Nginx y pruebas del reverse proxy  •  [Esc] Volver[/]",
+            f"[dim {COLOR_MUTED}]Gestioná Docker, Nginx y pruebas del reverse proxy  •  \\[Esc] Volver[/]",
             classes="main-hero",
         )
         with Horizontal(id="main_workspace"):
             with Vertical(id="main_menu_list"):
                 for shortcut, title, desc, action_name in SERVER_CARDS:
-                    yield MenuCard(shortcut, title, desc, action_name)
+                    card_id = "card_tunnel" if shortcut == "7" else None
+                    extra = "menu-card-wide" if shortcut == "7" else ""
+                    yield MenuCard(
+                        shortcut,
+                        title,
+                        desc,
+                        action_name,
+                        id=card_id,
+                        extra_classes=extra,
+                    )
             with Vertical(id="main_output_container"):
                 with Horizontal(classes="log-panel-header"):
                     yield Label("CONSOLA DE LOGS", classes="log-panel-title")
@@ -217,13 +243,26 @@ class ServerScreen(BaseTUIScreen):
                 )
                 yield CopyCommandBar(id="server_copy_bar")
         yield self.compose_bottom_panel(
-            placeholder="Seleccioná [1-6], clickeá una tarjeta o escribí /test, /audit, /headers, /simulate...",
-            status_text=" [1-6] Acciones Servidor  •  Escribí / para comandos  •  [Ctrl+L] Limpiar  •  [Esc] Volver",
+            placeholder="Seleccioná [1-7], clickeá una tarjeta o escribí /test, /nginx, /tunnel...",
+            status_text=" [1-7] Acciones Servidor  •  Escribí / para comandos  •  [Ctrl+L] Limpiar  •  [Esc] Volver",
+            compact_status_text=" [1-7] Servidor  •  / Comandos  •  [Ctrl+L] Limpiar  •  [Esc] Volver",
             input_id="server_input",
             status_id="server_status",
         )
 
+    def on_responsive_resize(self, width: int, height: int) -> None:
+        self.sync_dashboard_hero(
+            self,
+            title="CONTROL DEL SERVIDOR",
+            full_subtitle="Gestioná Docker, Nginx y pruebas del reverse proxy  •  \\[Esc] Volver",
+            compact_subtitle="Docker, Nginx y tests",
+            esc_label="Volver",
+            width=width,
+            height=height,
+        )
+
     def on_mount(self) -> None:
+        super().on_mount()
         self.query_one(Input).focus()
         log = self.query_one(RichLog)
         if self.auto_start:
@@ -239,6 +278,29 @@ class ServerScreen(BaseTUIScreen):
         self.query_one("#server_copy_bar", CopyCommandBar).clear_command()
         self.query_one("#server_step_loader", TestStepLoader).hide_loader()
 
+    def action_copy_command(self) -> None:
+        """Copy active manual test command to clipboard."""
+        bar = self.query_one("#server_copy_bar", CopyCommandBar)
+        if bar.command:
+            bar.copy_now()
+
+    def _ui_set_tunnel_card(self, title: str, description: str, active: bool) -> None:
+        if self.is_mounted:
+            try:
+                self.query_one("#card_tunnel", MenuCard).set_content(
+                    title, description, active=active
+                )
+            except Exception:
+                pass
+
+    def _ui_tunnel_ready(self, pub_url: str) -> None:
+        if not self.is_mounted:
+            return
+        self._ui_set_tunnel_card("TÚNEL ACTIVO", f"{pub_url} (click para cerrar)", active=True)
+        self._ui_set_copy_cmd(pub_url)
+        self.app.copy_to_clipboard(pub_url)
+        copy_text_to_system_clipboard(pub_url)
+
     def _cancel_pending_step(self) -> None:
         with self._step_lock:
             self._step_cancelled = True
@@ -247,9 +309,11 @@ class ServerScreen(BaseTUIScreen):
 
     def on_unmount(self) -> None:
         self._cancel_pending_step()
+        self.tunnel.stop()
 
     def action_go_back(self) -> None:
         self._cancel_pending_step()
+        self.tunnel.stop()
         if len(self.app.screen_stack) > 1:
             self.app.pop_screen()
         else:
@@ -263,6 +327,7 @@ class ServerScreen(BaseTUIScreen):
         status_running: str,
         status_done: str,
         mode: str = "compose",
+        nginx_filter: str = "",
     ) -> int:
         log = self.query_one(RichLog)
         status = self.query_one("#server_status", Label)
@@ -275,7 +340,10 @@ class ServerScreen(BaseTUIScreen):
         if mode == "ps":
             formatted_lines = format_container_ps_output(combined)
         elif mode == "audit":
-            formatted_lines = format_nginx_audit_lines(combined)
+            exclude_health, query, _ = parse_nginx_filter(nginx_filter)
+            formatted_lines = format_nginx_audit_lines(
+                combined, limit=20, exclude_health=exclude_health, query=query
+            )
         else:
             formatted_lines = format_docker_compose_output(combined)
 
@@ -330,12 +398,126 @@ class ServerScreen(BaseTUIScreen):
 
     @work(thread=True)
     def action_stop_stack(self) -> None:
+        if self.tunnel.is_running:
+            self.tunnel.stop()
+            self._safe_ui(
+                self._ui_set_tunnel_card,
+                "TÚNEL INTERNET",
+                "Publicar proxy con ngrok",
+                False,
+            )
+            self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok cerrado."))
         self._run_compose(
             "Deteniendo stack Docker (down)",
             ["down"],
             status_running="Deteniendo contenedores...",
             status_done="Stack detenido correctamente.",
         )
+
+    @work(thread=True)
+    def action_toggle_tunnel(self) -> None:
+        with self._tunnel_lock:
+            if self._tunnel_busy:
+                return
+            self._tunnel_busy = True
+
+        try:
+            if self.tunnel.is_running:
+                self.tunnel.stop()
+                self._safe_ui(
+                    self._ui_set_tunnel_card,
+                    "TÚNEL INTERNET",
+                    "Publicar proxy con ngrok",
+                    False,
+                )
+                self._safe_ui(
+                    self._ui_write_log, format_section_header("Túnel Público a Internet (ngrok)")
+                )
+                self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok detenido."))
+                self._set_log_badge("TÚNEL CERRADO  •  [Ctrl+L] Limpiar", COLOR_MUTED)
+                self._safe_ui(self._ui_set_status, " Túnel ngrok cerrado.  •  [Esc] Volver")
+                return
+
+            self._safe_ui(
+                self._ui_write_log,
+                format_section_header("Abriendo Túnel Público a Internet (ngrok)"),
+            )
+            if not self.tunnel.find_binary():
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_err("No se encontró 'ngrok' instalado en el sistema."),
+                )
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_system_event(
+                        "Instalalo en ~/.local/bin y configurá tu token con: "
+                        "ngrok config add-authtoken <TOKEN> (o NGROK_AUTHTOKEN en .env)."
+                    ),
+                )
+                self._set_log_badge("NGROK FALTANTE  •  [Ctrl+L] Limpiar", COLOR_WARNING)
+                self._safe_ui(self._ui_set_status, " Falta instalar ngrok.  •  [Esc] Volver")
+                return
+
+            if not self.tunnel.is_local_port_open(self.config.host, self.config.https_port):
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_err(
+                        f"El reverse proxy no responde en {self.config.host}:{self.config.https_port}. "
+                        "Iniciá el stack [1] primero."
+                    ),
+                )
+                self._set_log_badge("PROXY INACTIVO  •  [Ctrl+L] Limpiar", COLOR_WARNING)
+                self._safe_ui(self._ui_set_status, " Iniciá el stack antes del túnel.")
+                return
+
+            target_url = f"https://localhost:{self.config.https_port}"
+            self._set_log_badge("CONECTANDO NGROK...", COLOR_INFO)
+            self._safe_ui(self._ui_set_status, f" [•] Abriendo túnel ngrok hacia {target_url}...")
+
+            ok, pub_url, detail = self.tunnel.start(target_url)
+            if not self.is_mounted:
+                self.tunnel.stop()
+                return
+
+            if ok and pub_url:
+                self._safe_ui(self._ui_tunnel_ready, pub_url)
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_ok(f"Túnel ngrok activo: {pub_url}"),
+                )
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_system_event(
+                        f"En la otra PC abrí Cliente -> Conectar y pegá: {pub_url} "
+                        "(copiada al portapapeles; click [7] o /tunnel para cerrar)."
+                    ),
+                )
+                self._set_log_badge("NGROK ACTIVO  •  [Ctrl+L] Limpiar", COLOR_SUCCESS)
+                self._safe_ui(
+                    self._ui_set_status,
+                    f" Túnel activo: {pub_url}  •  [Ctrl+Y] Copiar  •  [7] Cerrar",
+                )
+            else:
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_err(f"No se pudo abrir el túnel ngrok: {detail}"),
+                )
+                if (
+                    "authtoken" in detail.lower()
+                    or "4018" in detail
+                    or "err_ngrok" in detail.lower()
+                ):
+                    self._safe_ui(
+                        self._ui_write_log,
+                        format_system_event(
+                            "Configurá tu token: ngrok config add-authtoken <TOKEN> (o NGROK_AUTHTOKEN en .env)."
+                        ),
+                    )
+                self._set_log_badge("ERROR NGROK  •  [Ctrl+L] Limpiar", COLOR_ERROR)
+                self._safe_ui(self._ui_set_status, " Error al abrir túnel ngrok.")
+        finally:
+            with self._tunnel_lock:
+                self._tunnel_busy = False
 
     @work(thread=True)
     def action_stop_service(self, service: str) -> None:
@@ -423,13 +605,15 @@ class ServerScreen(BaseTUIScreen):
         )
 
     @work(thread=True)
-    def action_view_audit(self) -> None:
+    def action_view_audit(self, raw_filter: str = "") -> None:
+        _, _, filter_label = parse_nginx_filter(raw_filter)
         self._run_compose(
-            "Nginx Audit Logs (últimas 20 entradas)",
-            ["logs", "--tail=20", "reverse-proxy"],
-            status_running="Leyendo logs de Nginx...",
-            status_done="Logs de auditoría cargados.",
+            f"Últimos Registros de Nginx ({filter_label})",
+            ["logs", "--tail=300", "reverse-proxy"],
+            status_running="Consultando conexiones recientes en Nginx...",
+            status_done="Registros de Nginx cargados.",
             mode="audit",
+            nginx_filter=raw_filter,
         )
 
     @work(thread=True)
@@ -516,7 +700,7 @@ class ServerScreen(BaseTUIScreen):
                 self.app.call_from_thread(log.write, format_log_line(line))
             self.app.call_from_thread(
                 log.write,
-                format_status_ok("Simulación completada (/audit para ver logs).")
+                format_status_ok("Simulación completada (/nginx para ver registros).")
                 if ok
                 else format_status_err("La simulación terminó con advertencias/errores."),
             )
@@ -615,11 +799,11 @@ class ServerScreen(BaseTUIScreen):
             )
             return
 
-        self._set_log_badge("TEST 1/7...", COLOR_INFO)
-        self._safe_ui(self._ui_set_status, " [•] Ejecutando suite de 7 tests paso a paso...")
+        self._set_log_badge("TEST 1/5...", COLOR_INFO)
+        self._safe_ui(self._ui_set_status, " [•] Ejecutando suite de 5 tests paso a paso...")
         self._safe_ui(
             self._ui_write_log,
-            format_section_header("Suite Completa de Pruebas (7 pasos interactivos)"),
+            format_section_header("Suite de Pruebas del Proxy (5 pasos interactivos)"),
         )
         try:
             ok = self.tester.run_all(
@@ -635,12 +819,12 @@ class ServerScreen(BaseTUIScreen):
             else:
                 self._safe_ui(
                     self._ui_write_log,
-                    format_status_ok("Los 7 tests end-to-end pasaron!")
+                    format_status_ok("Los 5 tests del proxy pasaron!")
                     if ok
                     else format_status_err("Algunos tests fallaron."),
                 )
                 self._set_log_badge(
-                    "7/7 OK  •  [Ctrl+L] Limpiar" if ok else "FALLARON TESTS  •  [Ctrl+L] Limpiar",
+                    "5/5 OK  •  [Ctrl+L] Limpiar" if ok else "FALLARON TESTS  •  [Ctrl+L] Limpiar",
                     COLOR_SUCCESS if ok else COLOR_ERROR,
                 )
         except Exception as err:
@@ -721,12 +905,14 @@ class ServerScreen(BaseTUIScreen):
             self.action_restart_stack(parts[1] if len(parts) > 1 else None)
         elif cmd in ("4", "status", "ps", "containers"):
             self.action_view_containers()
-        elif cmd in ("5", "audit"):
-            self.action_view_audit()
+        elif cmd in ("5", "nginx", "audit"):
+            self.action_view_audit(" ".join(parts[1:]).strip())
         elif cmd == "logs":
             self.action_view_logs(parts[1] if len(parts) > 1 else None)
         elif cmd in ("6", "test", "tests"):
             self.action_run_tests()
+        elif cmd in ("7", "tunnel", "ngrok"):
+            self.action_toggle_tunnel()
         elif cmd == "security":
             self.action_run_security()
         elif cmd in ("headers", "proxy", "inspect"):
@@ -740,6 +926,6 @@ class ServerScreen(BaseTUIScreen):
         else:
             self.query_one(RichLog).write(
                 format_system_event(
-                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o seleccioná [1-6]."
+                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o seleccioná [1-7]."
                 )
             )

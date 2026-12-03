@@ -4,6 +4,7 @@ from typing import Any
 
 import requests
 import websockets
+from rich.markdown import Markdown
 from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
@@ -13,7 +14,12 @@ from textual.worker import Worker
 
 from ..config import ProxyConfig
 from .base_screen import BaseTUIScreen, CommandSpec
-from .theme import format_chat_message, format_system_event
+from .theme import (
+    COLOR_MUTED,
+    COLOR_SECONDARY,
+    format_chat_message,
+    format_system_event,
+)
 
 
 class ChatScreen(BaseTUIScreen):
@@ -69,12 +75,14 @@ class ChatScreen(BaseTUIScreen):
         yield self.compose_bottom_panel(
             placeholder="Escribí un mensaje o /back, /login <usuario>, /ai <pregunta>, /help...",
             status_text=" [Esc] Volver  •  [Ctrl+R] Actualizar  •  Escribí / para directivas y comandos",
+            compact_status_text=" [Esc] Volver  •  [Ctrl+R] Act  •  / Comandos",
             input_id="chat_input",
             status_id="status_bar",
         )
 
     def on_mount(self) -> None:
         """Focus the input field and load message history on startup."""
+        super().on_mount()
         self.query_one(Input).focus()
         app_user = getattr(self.app, "current_user", None)
         if app_user:
@@ -88,6 +96,29 @@ class ChatScreen(BaseTUIScreen):
         """Cancel active WebSocket listener when leaving the chat screen."""
         if self._ws_worker is not None:
             self._ws_worker.cancel()
+
+    def _write_message(
+        self,
+        log: RichLog,
+        sender: str,
+        content: str,
+        created_at: str,
+    ) -> None:
+        """Render a chat message, formatting AI replies as Markdown."""
+        if sender == "ai":
+            time_str = created_at[11:19] if len(created_at) >= 19 else created_at
+            log.write(f"[dim {COLOR_MUTED}]{escape(time_str)}[/]  [bold {COLOR_SECONDARY}]ai[/]")
+            if content.strip():
+                log.write(Markdown(content.strip(), code_theme="ansi_dark"))
+            return
+        log.write(
+            format_chat_message(
+                sender=sender,
+                content=content,
+                created_at=created_at,
+                current_user=self.current_user,
+            )
+        )
 
     @work(exclusive=True, group="ws_listener")
     async def listen_websocket(self) -> None:
@@ -117,13 +148,12 @@ class ChatScreen(BaseTUIScreen):
                         continue
                     msg_id = int(data.get("id", 0))
                     if msg_id > self.last_seen_id:
-                        formatted = format_chat_message(
-                            sender=data.get("sender", "unknown"),
-                            content=data.get("content", ""),
-                            created_at=data.get("created_at", ""),
-                            current_user=self.current_user,
+                        self._write_message(
+                            self.query_one(RichLog),
+                            sender=str(data.get("sender", "unknown")),
+                            content=str(data.get("content", "")),
+                            created_at=str(data.get("created_at", "")),
                         )
-                        self.query_one(RichLog).write(formatted)
                         self.last_seen_id = max(self.last_seen_id, msg_id)
         except Exception:
             # Graceful fallback: manual Ctrl+R refresh remains available
@@ -160,13 +190,12 @@ class ChatScreen(BaseTUIScreen):
         for m in messages:
             msg_id = m.get("id", 0)
             if msg_id > self.last_seen_id:
-                formatted = format_chat_message(
-                    sender=m.get("sender", "unknown"),
-                    content=m.get("content", ""),
-                    created_at=m.get("created_at", ""),
-                    current_user=self.current_user,
+                self._write_message(
+                    log,
+                    sender=str(m.get("sender", "unknown")),
+                    content=str(m.get("content", "")),
+                    created_at=str(m.get("created_at", "")),
                 )
-                log.write(formatted)
                 self.last_seen_id = max(self.last_seen_id, msg_id)
                 new_count += 1
 
@@ -232,13 +261,11 @@ class ChatScreen(BaseTUIScreen):
                     if isinstance(m_obj, dict):
                         m_id = int(m_obj.get("id", 0))
                         if m_id > self.last_seen_id:
-                            log.write(
-                                format_chat_message(
-                                    sender=str(m_obj.get("sender", "ai")),
-                                    content=str(m_obj.get("content", "")),
-                                    created_at=str(m_obj.get("created_at", "")),
-                                    current_user=self.current_user,
-                                )
+                            self._write_message(
+                                log,
+                                sender=str(m_obj.get("sender", "ai")),
+                                content=str(m_obj.get("content", "")),
+                                created_at=str(m_obj.get("created_at", "")),
                             )
                             self.last_seen_id = max(self.last_seen_id, m_id)
             elif directive == "/leave":

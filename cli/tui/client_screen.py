@@ -54,12 +54,12 @@ def _default_local_config() -> ProxyConfig:
 
 
 CLIENT_CARDS: list[tuple[str, str, str, str]] = [
-    ("1", "SALAS DE CHAT", "Mensajería multiusuario en tiempo real (WSS)", "action_open_chat"),
+    ("1", "SALAS DE CHAT", "Mensajería en tiempo real (WSS)", "action_open_chat"),
     ("2", "ASISTENTE IA", "Consultas LLM vía proxy reverso", "action_open_ai"),
     (
         "3",
         "INFO DE CONEXIÓN",
-        "Verificar salud y metadatos del servidor",
+        "Salud y metadatos del servidor",
         "action_check_connection",
     ),
     ("4", "DESCONECTAR", "Cambiar ruta, servidor o usuario", "action_disconnect"),
@@ -89,7 +89,7 @@ class ClientConnectScreen(BaseTUIScreen):
             with Vertical(id="connect_panel"):
                 yield Label("CONECTAR AL SERVIDOR", classes="modal-title")
                 yield Label(
-                    "Valores locales precargados por defecto (editables para servidor remoto).",
+                    "Valores locales precargados (editables para remoto).",
                     classes="modal-hint",
                 )
 
@@ -135,6 +135,7 @@ class ClientConnectScreen(BaseTUIScreen):
                     yield Button("Conectar", id="btn_connect", variant="primary")
 
     def on_mount(self) -> None:
+        super().on_mount()
         self._refresh_preview()
         self.query_one("#conn_url", Input).focus()
 
@@ -196,6 +197,7 @@ class ClientConnectScreen(BaseTUIScreen):
 
         if not raw_url:
             status.update("")
+            status.display = False
             self.show_toast(
                 "URL requerida",
                 "Ingresá la URL o host del servidor antes de conectar.",
@@ -205,6 +207,7 @@ class ClientConnectScreen(BaseTUIScreen):
             return
         if not raw_user or not _USERNAME_RE.fullmatch(raw_user):
             status.update("")
+            status.display = False
             self.show_toast(
                 "Usuario inválido",
                 "Usá solo letras, números, '.', '_' o '-' (máx. 80 caracteres).",
@@ -216,6 +219,7 @@ class ClientConnectScreen(BaseTUIScreen):
         cfg, username = self._build_config_from_form()
         self._connecting = True
         status.update(f"Conectando a {cfg.full_https_url}...")
+        status.display = True
         self._connect_worker(cfg, username)
 
     @work(thread=True)
@@ -276,6 +280,7 @@ class ClientConnectScreen(BaseTUIScreen):
         self._connecting = False
         status = self.query_one("#conn_status", Label)
         status.update("")
+        status.display = False
         if not ok:
             self.show_toast(err_title, err_body, kind="error")
             return
@@ -314,6 +319,7 @@ class ClientScreen(BaseTUIScreen):
     def __init__(self, config: ProxyConfig, current_user: str = "marcos") -> None:
         super().__init__(config=config)
         self.current_user = current_user.strip().lower() or "marcos"
+        self.add_class("client-screen")
 
     def compose(self) -> ComposeResult:
         yield self.compose_header(
@@ -350,11 +356,28 @@ class ClientScreen(BaseTUIScreen):
         yield self.compose_bottom_panel(
             placeholder="Seleccioná [1-4], clickeá una tarjeta o escribí /chat, /ai, /info, /disconnect...",
             status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4 / Esc] Desconectar",
+            compact_status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4/Esc] Salir",
             input_id="client_input",
             status_id="client_status",
         )
 
+    def on_responsive_resize(self, width: int, height: int) -> None:
+        full_sub = (
+            f"Servidor: {escape(self.config.full_https_url)}  •  "
+            f"Path: {escape(self.config.base_path or '/')}"
+        )
+        self.sync_dashboard_hero(
+            self,
+            title="CONEXIÓN ACTIVA",
+            full_subtitle=full_sub,
+            compact_subtitle=escape(self.config.full_https_url),
+            esc_label="Desconectar",
+            width=width,
+            height=height,
+        )
+
     def on_mount(self) -> None:
+        super().on_mount()
         self.query_one(Input).focus()
         log = self.query_one(RichLog)
         log.write(format_status_ok(f"Conectado a {self.config.full_https_url}"))

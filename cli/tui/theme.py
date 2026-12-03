@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import Any
 
 from rich.markup import escape
+from textual.geometry import Size
+from textual.screen import Screen
 from textual.theme import Theme
 
 # Centralized monochrome color tokens
@@ -33,6 +35,19 @@ _AUDIT_LOG_RE = re.compile(
     r'rt=(?P<rt>\S+)\s+urt="(?P<urt>[^"]*)"\s+'
     r'ssl="(?P<ssl>[^"]*)"\s+country="(?P<country>[^"]*)"'
 )
+_NGINX_ERR_RE = re.compile(
+    r"(?:(?P<svc>[a-zA-Z0-9_.-]+)\s*\|\s*)?"
+    r"\d{4}/\d{2}/\d{2}\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
+    r"\[(?P<level>[a-z]+)\]\s+\d+#\d+:\s+(?:\*\d+\s+)?(?P<msg>.+)$"
+)
+_NOISY_NGINX_TOKENS = (
+    "docker-entrypoint",
+    "/docker-entrypoint.d/",
+    "configuration complete; ready for start up",
+    "start worker process",
+    'using the "epoll" event method',
+    "limiting requests, excess:",
+)
 _KV_LINE_RE = re.compile(r"^(\s*)([A-Za-z0-9 _./-]+?)\s*:\s+(.+)$")
 
 # Custom sober theme eliminating all default purple/violet accents
@@ -55,15 +70,25 @@ Screen {
     background: #000000;
     color: #ffffff;
     layout: vertical;
+    align-horizontal: center;
 }
 
 /* Header bar */
 .tui-header {
     dock: top;
+    width: 100%;
     height: 3;
     background: #000000;
     border-bottom: solid #1f1f1f;
     padding: 0 4;
+}
+
+Screen.-narrow .tui-header {
+    padding: 0 2;
+}
+
+Screen.-short .tui-header {
+    height: 2;
 }
 
 .tui-header-title {
@@ -72,20 +97,39 @@ Screen {
     content-align: left middle;
     text-style: bold;
     color: #ffffff;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 .tui-header-meta {
     width: auto;
+    max-width: 48%;
     height: 100%;
     content-align: right middle;
     color: #666666;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 /* Content log container */
 .tui-content {
+    width: 100%;
+    max-width: 152;
     height: 1fr;
     background: #000000;
     padding: 1 4;
+}
+
+Screen.-narrow .tui-content {
+    padding: 1 2;
+}
+
+Screen.-short .tui-content {
+    padding: 0 2;
+}
+
+Screen.-xs .tui-content {
+    padding: 0 1;
 }
 
 .tui-log {
@@ -98,6 +142,7 @@ Screen {
 /* Main dashboard centered hero + vertical left buttons + wider right log block */
 .main-hero {
     width: 100%;
+    max-width: 152;
     height: auto;
     background: #000000;
     padding: 0 4;
@@ -105,14 +150,39 @@ Screen {
     text-align: center;
 }
 
+Screen.-narrow .main-hero {
+    padding: 0 2;
+}
+
+Screen.-xs .main-hero {
+    padding: 0 1;
+}
+
 #main_workspace {
+    width: 100%;
+    max-width: 156;
     height: 1fr;
     background: #000000;
+    padding: 0 4;
+}
+
+Screen.-spacious-v #main_workspace {
     padding: 1 4 0 4;
+}
+
+Screen.-narrow #main_workspace,
+Screen.-short #main_workspace {
+    padding: 0 2;
+}
+
+Screen.-xs #main_workspace {
+    padding: 0 1;
 }
 
 #main_menu_list {
     width: 2fr;
+    min-width: 46;
+    max-width: 56;
     height: 100%;
     overflow-y: auto;
     background: #000000;
@@ -121,14 +191,134 @@ Screen {
     scrollbar-size: 1 1;
 }
 
+Screen.-narrow #main_menu_list {
+    width: 45%;
+    min-width: 43;
+    max-width: 48;
+    padding-right: 1;
+}
+
 #main_menu_list > .menu-card {
-    height: auto;
+    height: 4;
     min-height: 3;
     max-height: 4;
     width: 100%;
     margin: 0 0 1 0;
     padding: 0 2;
     content-align: left middle;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+Screen.-compact-v #main_menu_list > .menu-card {
+    margin: 0;
+}
+
+Screen.-short #main_menu_list > .menu-card,
+Screen.-dash-stacked #main_menu_list > .menu-card {
+    height: 2;
+    min-height: 2;
+    max-height: 2;
+    border: none;
+    border-left: thick #333333;
+    background: #0a0a0a;
+    padding: 0 1;
+    margin: 0 0 1 0;
+}
+
+Screen.-short #main_menu_list > .menu-card:hover,
+Screen.-dash-stacked #main_menu_list > .menu-card:hover {
+    border: none;
+    border-left: thick #888888;
+    background: #121212;
+}
+
+Screen.-short #main_menu_list > .menu-card:focus,
+Screen.-dash-stacked #main_menu_list > .menu-card:focus {
+    border: none;
+    border-left: thick #ffffff;
+    background: #181818;
+}
+
+Screen.-short #main_menu_list > .menu-card-wide {
+    margin-bottom: 0;
+}
+
+/* Stacked 2-col card grid + full-width console for netbooks / narrow / very short terminals */
+Screen.-dash-stacked #main_workspace {
+    layout: vertical;
+}
+
+Screen.-dash-stacked #main_menu_list {
+    layout: grid;
+    grid-size: 2;
+    grid-gutter: 1 1;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    max-height: 9;
+    padding-right: 0;
+    margin-bottom: 1;
+}
+
+Screen.-dash-stacked #main_menu_list > .menu-card {
+    margin: 0;
+}
+
+Screen.-dash-stacked.server-screen #main_menu_list {
+    grid-gutter: 0 1;
+}
+
+#main_menu_list > .menu-card-active {
+    border: solid #4ade80;
+    background: #0a140e;
+}
+
+Screen.-short #main_menu_list > .menu-card-active,
+Screen.-dash-stacked #main_menu_list > .menu-card-active {
+    border: none;
+    border-left: thick #4ade80;
+    background: #0b1910;
+}
+
+Screen.-dash-stacked #main_menu_list > .menu-card-wide {
+    column-span: 2;
+}
+
+Screen.-dash-stacked #main_output_container {
+    width: 100%;
+    height: 1fr;
+    min-height: 6;
+}
+
+Screen.-tiny #main_menu_list {
+    grid-size: 3;
+    grid-gutter: 1 1;
+    max-height: 6;
+    margin-bottom: 0;
+}
+
+Screen.-tiny.server-screen #main_menu_list {
+    grid-gutter: 0 1;
+    max-height: 8;
+}
+
+Screen.-tiny.server-screen #main_menu_list > .menu-card-wide {
+    column-span: 3;
+}
+
+Screen.-tiny.client-screen #main_menu_list {
+    grid-size: 2;
+}
+
+Screen.-tiny.-xs #main_menu_list {
+    grid-size: 2;
+    grid-gutter: 0 1;
+}
+
+Screen.-tiny.-xs.server-screen #main_menu_list > .menu-card-wide {
+    column-span: 2;
 }
 
 #main_output_container {
@@ -147,12 +337,20 @@ Screen {
     padding: 0 2;
 }
 
+Screen.-narrow .log-panel-header,
+Screen.-short .log-panel-header {
+    padding: 0 1;
+}
+
 .log-panel-title {
     width: 1fr;
     height: 100%;
     content-align: left middle;
     text-style: bold;
     color: #e5e5e5;
+    padding-right: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 .log-panel-badge {
@@ -160,6 +358,7 @@ Screen {
     height: 100%;
     content-align: right middle;
     color: #737373;
+    text-wrap: nowrap;
 }
 
 #main_log,
@@ -170,6 +369,15 @@ Screen {
     padding: 1 2;
 }
 
+Screen.-narrow #main_log,
+Screen.-narrow #server_log,
+Screen.-narrow #client_log,
+Screen.-short #main_log,
+Screen.-short #server_log,
+Screen.-short #client_log {
+    padding: 0 1;
+}
+
 /* Compact animated step-loader bar below log header */
 .step-loader-bar {
     height: 2;
@@ -178,6 +386,11 @@ Screen {
     border-bottom: solid #242424;
     padding: 0 2;
     display: none;
+}
+
+Screen.-narrow .step-loader-bar,
+Screen.-short .step-loader-bar {
+    padding: 0 1;
 }
 
 .step-loader-bar.step-ok {
@@ -192,6 +405,8 @@ Screen {
     width: 1fr;
     height: 100%;
     content-align: left middle;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 .step-loader-dots {
@@ -209,6 +424,11 @@ Screen {
     border-top: solid #242424;
     padding: 0 2;
     display: none;
+}
+
+Screen.-narrow .copy-cmd-bar,
+Screen.-short .copy-cmd-bar {
+    padding: 0 1;
 }
 
 .copy-cmd-bar:hover {
@@ -237,6 +457,8 @@ Screen {
 #command_palette {
     height: auto;
     max-height: 9;
+    width: 100%;
+    max-width: 148;
     margin: 0 4;
     background: #080808;
     border: solid #262626;
@@ -244,6 +466,22 @@ Screen {
     display: none;
     scrollbar-color: #333333 #080808;
     scrollbar-size: 1 1;
+}
+
+Screen.-narrow #command_palette {
+    margin: 0 2;
+}
+
+Screen.-xs #command_palette {
+    margin: 0 1;
+}
+
+Screen.-short #command_palette {
+    max-height: 6;
+}
+
+Screen.-tiny #command_palette {
+    max-height: 4;
 }
 
 #command_palette > .option-list--option-highlighted {
@@ -257,18 +495,47 @@ Screen {
     layout: grid;
     grid-size: 3 1;
     grid-gutter: 2;
+    width: 100%;
+    max-width: 152;
     height: 1fr;
     padding: 1 4 0 4;
+    align: center middle;
     background: #000000;
+}
+
+Screen.-narrow #conversations_grid {
+    grid-gutter: 1;
+    padding: 0 2;
+}
+
+Screen.-short #conversations_grid {
+    padding: 0 2;
+}
+
+Screen.-xs #conversations_grid {
+    grid-size: 1 3;
+    grid-gutter: 1;
+    padding: 0 1;
 }
 
 .conv-card {
     height: 100%;
+    max-height: 24;
     width: 100%;
     background: #080808;
     border: solid #262626;
     padding: 1 2;
     overflow-y: hidden;
+}
+
+Screen.-narrow .conv-card,
+Screen.-short .conv-card {
+    padding: 0 1;
+}
+
+Screen.-xs .conv-card {
+    padding: 0 2;
+    max-height: 10;
 }
 
 .conv-card:hover {
@@ -295,18 +562,38 @@ Screen {
 /* Dot matrix pagination bar */
 #pagination_dots {
     width: 100%;
+    max-width: 152;
     height: 1;
     text-align: center;
     background: #000000;
     color: #ffffff;
     margin: 0;
+    padding: 0 2;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 /* Compact feedback log container below carousel */
 #inbox_log_container {
+    width: 100%;
+    max-width: 152;
     height: 3;
     background: #000000;
     padding: 0 4;
+}
+
+Screen.-narrow #inbox_log_container {
+    padding: 0 2;
+}
+
+Screen.-short #inbox_log_container {
+    height: 2;
+    padding: 0 2;
+}
+
+Screen.-tiny #inbox_log_container {
+    height: 1;
+    padding: 0 1;
 }
 
 #inbox_log {
@@ -318,11 +605,14 @@ Screen {
 /* Bottom dock containing optional slash command palette + 5-row input panel */
 .tui-bottom-dock {
     dock: bottom;
+    width: 100%;
     height: auto;
+    align-horizontal: center;
     background: #000000;
 }
 
 .tui-bottom-panel {
+    width: 100%;
     height: 5;
     background: #000000;
     border-top: solid #1f1f1f;
@@ -330,10 +620,24 @@ Screen {
     padding: 0;
 }
 
-.tui-input-wrapper {
-    width: 80%;
+.tui-input-row {
+    width: 100%;
     height: auto;
-    align: center middle;
+    align-horizontal: center;
+}
+
+.tui-input-wrapper {
+    width: 84%;
+    max-width: 120;
+    height: auto;
+}
+
+Screen.-narrow .tui-input-wrapper {
+    width: 96%;
+}
+
+Screen.-xs .tui-input-wrapper {
+    width: 98%;
 }
 
 .tui-input {
@@ -360,7 +664,25 @@ Screen {
     height: 1;
     text-align: center;
     color: #525252;
+    padding: 0 2;
     margin-top: 0;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+}
+
+Screen.-narrow .tui-status-bar {
+    padding: 0 1;
+}
+
+Screen.-tiny .tui-bottom-panel {
+    height: 3;
+}
+
+Screen.-tiny .tui-bottom-panel .tui-input {
+    height: 1;
+    border: none;
+    background: #141414;
+    padding: 0 1;
 }
 
 /* Modal dialog for creating a new conversation */
@@ -371,10 +693,19 @@ NewConversationModal {
 
 #new_conv_dialog {
     width: 58;
+    max-width: 94%;
     height: auto;
+    max-height: 92%;
+    overflow-y: auto;
     background: #080808;
     border: solid #333333;
     padding: 1 2;
+    scrollbar-color: #333333 #080808;
+    scrollbar-size: 1 1;
+}
+
+Screen.-short #new_conv_dialog {
+    padding: 0 2;
 }
 
 .modal-title {
@@ -405,6 +736,21 @@ NewConversationModal {
     height: auto;
     align: right middle;
     margin-top: 1;
+}
+
+Screen.-short .modal-title,
+Screen.-short .modal-error {
+    margin-bottom: 0;
+}
+
+Screen.-short .modal-label,
+Screen.-short .modal-buttons {
+    margin-top: 0;
+}
+
+Screen.-short .modal-hint {
+    margin-top: 0;
+    margin-bottom: 0;
 }
 
 .modal-buttons > Button {
@@ -439,6 +785,16 @@ NewConversationModal {
     scrollbar-size: 1 1;
 }
 
+Screen.-short #user_chips_grid {
+    max-height: 6;
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+Screen.-xs #user_chips_grid {
+    grid-size: 2;
+}
+
 .user-chip {
     width: 100%;
     height: 3;
@@ -469,11 +825,27 @@ NewConversationModal {
 }
 
 /* Initial 2-button role selection screen */
+RoleSelectScreen {
+    align: center middle;
+}
+
 #role_split {
     width: 100%;
+    max-width: 140;
     height: 100%;
+    max-height: 36;
     background: #000000;
     padding: 2 3;
+}
+
+Screen.-narrow #role_split,
+Screen.-short #role_split {
+    padding: 1 2;
+}
+
+Screen.-xs #role_split {
+    layout: vertical;
+    padding: 1 1;
 }
 
 .role-big-btn {
@@ -486,6 +858,12 @@ NewConversationModal {
     text-style: bold;
     content-align: center middle;
     text-align: center;
+}
+
+Screen.-xs .role-big-btn {
+    width: 100%;
+    height: 1fr;
+    margin: 1 0;
 }
 
 .role-big-btn:hover {
@@ -507,14 +885,29 @@ NewConversationModal {
     align: center middle;
     overflow-y: auto;
     background: #000000;
+    padding: 1 2;
+}
+
+Screen.-narrow #connect_wrapper,
+Screen.-short #connect_wrapper {
+    padding: 0 1;
 }
 
 #connect_panel {
     width: 74;
+    max-width: 96%;
     height: auto;
+    max-height: 100%;
+    overflow-y: auto;
     background: #080808;
     border: solid #333333;
     padding: 1 2;
+    scrollbar-color: #333333 #080808;
+    scrollbar-size: 1 1;
+}
+
+Screen.-short #connect_panel {
+    padding: 0 2;
 }
 
 #connect_panel > .modal-title {
@@ -548,6 +941,16 @@ NewConversationModal {
     height: auto;
 }
 
+Screen.-xs .connect-row {
+    layout: vertical;
+}
+
+Screen.-xs .connect-col-wide,
+Screen.-xs .connect-col-narrow {
+    width: 100%;
+    padding-right: 0;
+}
+
 #conn_country {
     width: 100%;
     height: auto;
@@ -579,6 +982,15 @@ NewConversationModal {
     margin-top: 1;
 }
 
+Screen.-short #conn_preview,
+Screen.-short #conn_status {
+    margin-top: 0;
+}
+
+#conn_status {
+    display: none;
+}
+
 /* Expandable toast notification overlay */
 #toast_layer {
     layer: toast;
@@ -589,14 +1001,23 @@ NewConversationModal {
     display: none;
 }
 
+Screen.-narrow #toast_layer {
+    padding: 1 1;
+}
+
 .toast-card {
     width: 52;
-    max-width: 90%;
+    max-width: 92%;
     height: auto;
     margin-bottom: 1;
     background: #0d0d0d;
     border: solid #525252;
     padding: 0 1;
+}
+
+Screen.-narrow .toast-card {
+    width: 44;
+    max-width: 94%;
 }
 
 .toast-card.toast-error {
@@ -644,6 +1065,22 @@ NewConversationModal {
 """
 
 
+def apply_responsive_classes(screen: Screen[Any], size: Size | None = None) -> tuple[int, int]:
+    """Toggle responsive viewport breakpoint classes on a Textual screen."""
+    target = size or screen.size
+    w, h = target.width, target.height
+    is_server = screen.has_class("server-screen")
+    screen.set_class(w < 108, "-narrow")
+    screen.set_class(w < 76, "-xs")
+    screen.set_class(w >= 145, "-wide")
+    screen.set_class(h < (39 if is_server else 35), "-short")
+    screen.set_class(h < (45 if is_server else 40), "-compact-v")
+    screen.set_class(h > (44 if is_server else 40), "-spacious-v")
+    screen.set_class(h < 23, "-tiny")
+    screen.set_class(w < 96 or h < (28 if is_server else 25), "-dash-stacked")
+    return w, h
+
+
 def _sender_and_content_tags(sender: str, content: str, current_user: str) -> tuple[str, str]:
     """Return Rich-formatted (sender_tag, content_tag) using monochrome hierarchy."""
     safe_sender = escape(sender)
@@ -660,10 +1097,18 @@ def format_chat_message(sender: str, content: str, created_at: str, current_user
     return f"[dim {COLOR_MUTED}]{time_str}[/]  {user_tag}  {msg_text}"
 
 
-def format_message_preview(sender: str, content: str, created_at: str, current_user: str) -> str:
+def format_message_preview(
+    sender: str,
+    content: str,
+    created_at: str,
+    current_user: str,
+    *,
+    max_len: int = 26,
+) -> str:
     """Renders a compact one-line message preview for inbox cards."""
     raw_content = content.replace("\n", " ").strip()
-    preview = raw_content[:26] + ("..." if len(raw_content) > 26 else "")
+    limit = max(8, max_len)
+    preview = raw_content[:limit] + ("..." if len(raw_content) > limit else "")
     time_str = created_at[11:16] if len(created_at) >= 16 else ""
     time_tag = f"[dim #666666]{time_str}[/] " if time_str else ""
     sender_tag, content_tag = _sender_and_content_tags(sender[:10], preview, current_user)
@@ -699,7 +1144,7 @@ def _http_status_color(code: int) -> str:
     """Return semantic hex color for an HTTP status code."""
     if 200 <= code < 300:
         return COLOR_SUCCESS
-    if 300 <= code < 400:
+    if code == 101 or 300 <= code < 400:
         return COLOR_INFO
     if code in (413, 429):
         return COLOR_WARNING
@@ -923,30 +1368,101 @@ def format_docker_compose_output(raw_output: str) -> list[str]:
     return result
 
 
-def format_nginx_audit_lines(raw_output: str) -> list[str]:
-    """Format Nginx audit_log output into scannable, color-coded traffic rows."""
+_NGINX_STATUS_NOTES: dict[int, str] = {
+    101: "WS",
+    301: "redirect",
+    302: "redirect",
+    403: "bloqueado",
+    413: "payload >5M",
+    429: "limitado",
+    502: "upstream caído",
+    503: "no disponible",
+    504: "timeout",
+}
+
+
+def parse_nginx_filter(raw_filter: str | None = None) -> tuple[bool, str | None, str]:
+    """Parse user filter for Nginx records into (exclude_health, query_token, display_label)."""
+    raw = (raw_filter or "").strip()
+    if not raw:
+        return True, None, "sin /health"
+
+    lower = raw.lower()
+    if lower in ("all", "todo", "todos", "*"):
+        return False, None, "todos"
+    if lower == "health":
+        return False, "/health", "solo /health"
+    if lower in ("err", "error", "errors", "fallos", "bloqueados", "blocked"):
+        return False, "__errors__", "solo errores/bloqueos"
+    if lower.isdigit() and len(lower) == 3:
+        return False, f"status={lower}", f"HTTP {lower}"
+    return ("health" not in lower), lower, f"filtro: {raw}"
+
+
+def _matches_nginx_query(
+    *,
+    query: str | None,
+    raw_lower: str,
+    status: int | None = None,
+    is_error: bool = False,
+) -> bool:
+    """Return True if an Nginx record satisfies the optional filter token."""
+    if not query:
+        return True
+    if query == "__errors__":
+        return is_error or (status is not None and status >= 400)
+    if query.startswith("status="):
+        return status is not None and str(status) == query[7:]
+    return query in raw_lower
+
+
+def format_nginx_audit_lines(
+    raw_output: str,
+    limit: int | None = None,
+    *,
+    exclude_health: bool = False,
+    query: str | None = None,
+) -> list[str]:
+    """Format Nginx access and connection/error records into scannable connection rows."""
     try:
         cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
         lines: list[str] = []
+        skipped_health = 0
+        norm_query = query.strip().lower() if query else None
+
         for raw_line in cleaned.splitlines():
             line = raw_line.strip()
             if not line:
                 continue
 
+            lower = line.lower()
             match = _AUDIT_LOG_RE.search(line)
             if match:
+                path = match.group("path")
+                if exclude_health and path.rstrip("/").endswith("/health"):
+                    skipped_health += 1
+                    continue
+
+                status = int(match.group("status"))
+                if not _matches_nginx_query(query=norm_query, raw_lower=lower, status=status):
+                    continue
+
                 ts_raw = match.group("ts")
                 time_part = ts_raw.split(":", 1)[1].split()[0] if ":" in ts_raw else ts_raw
-                status = int(match.group("status"))
                 status_color = _http_status_color(status)
                 method = match.group("method")
-                path = match.group("path")
                 ip = match.group("ip")
                 rt = match.group("rt")
                 ssl_raw = match.group("ssl")
                 ssl_proto = ssl_raw.split("/")[0] if ssl_raw and ssl_raw != "-/-" else "HTTP"
-                country = match.group("country")
-                country_tag = f"  [dim {COLOR_SECONDARY}]geo={escape(country)}[/]" if country else ""
+                country = match.group("country").strip()
+                country_tag = (
+                    f"  [dim {COLOR_SECONDARY}]geo={escape(country)}[/]"
+                    if country and country != "-"
+                    else ""
+                )
+                note = _NGINX_STATUS_NOTES.get(status)
+                note_tag = f"  [{status_color}]({note})[/]" if note else ""
 
                 lines.append(
                     f"[dim {COLOR_DIM}]{escape(time_part)}[/] "
@@ -954,23 +1470,65 @@ def format_nginx_audit_lines(raw_output: str) -> list[str]:
                     f"[bold {COLOR_INFO}]{escape(method):<4}[/] "
                     f"[{COLOR_PRIMARY}]{escape(path)}[/]  "
                     f"[dim {COLOR_MUTED}]{escape(ip)} • {escape(ssl_proto)} • {escape(rt)}s[/]"
-                    f"{country_tag}"
+                    f"{country_tag}{note_tag}"
                 )
                 continue
 
-            lower = line.lower()
-            if "[error]" in lower or "[emerg]" in lower or "[crit]" in lower:
-                lines.append(f"[{COLOR_ERROR}]{escape(line)}[/]")
-            elif "[warn]" in lower:
-                lines.append(f"[{COLOR_WARNING}]{escape(line)}[/]")
-            else:
-                lines.append(f"[dim {COLOR_MUTED}]{escape(line)}[/]")
+            if any(tok in lower for tok in _NOISY_NGINX_TOKENS):
+                continue
 
-        return lines or [f"[dim {COLOR_MUTED}]Sin registros de auditoría recientes.[/]"]
+            if exclude_health and "/health" in lower:
+                skipped_health += 1
+                continue
+
+            err_match = _NGINX_ERR_RE.search(line)
+            if err_match:
+                level = err_match.group("level").lower()
+                if level == "notice":
+                    continue
+                is_err = level != "warn"
+                if not _matches_nginx_query(query=norm_query, raw_lower=lower, is_error=is_err):
+                    continue
+                t_part = err_match.group("time")
+                msg = err_match.group("msg").strip()
+                color = COLOR_WARNING if level == "warn" else COLOR_ERROR
+                tag = "WARN" if level == "warn" else "ERR"
+                lines.append(
+                    f"[dim {COLOR_DIM}]{escape(t_part)}[/] "
+                    f"[bold {color}][{tag}][/] [{color}]{escape(msg)}[/]"
+                )
+                continue
+
+            if "[error]" in lower or "[emerg]" in lower or "[crit]" in lower:
+                if _matches_nginx_query(query=norm_query, raw_lower=lower, is_error=True):
+                    lines.append(f"[{COLOR_ERROR}]{escape(line)}[/]")
+            elif "[warn]" in lower:
+                if _matches_nginx_query(query=norm_query, raw_lower=lower, is_error=False):
+                    lines.append(f"[{COLOR_WARNING}]{escape(line)}[/]")
+
+        if limit and limit > 0:
+            lines = lines[-limit:]
+
+        if not lines:
+            if skipped_health > 0:
+                return [
+                    f"[dim {COLOR_MUTED}]Sin registros fuera de /health "
+                    f"(se ocultaron {skipped_health} consultas /health; usá /nginx all para verlas).[/]"
+                ]
+            if norm_query:
+                return [
+                    f"[dim {COLOR_MUTED}]Sin registros de Nginx para el filtro '{escape(norm_query)}'.[/]"
+                ]
+            return [f"[dim {COLOR_MUTED}]Sin registros recientes de Nginx.[/]"]
+
+        if skipped_health > 0:
+            lines.append(
+                f"[dim {COLOR_DIM}]• {skipped_health} consulta(s) /health ocultadas  "
+                f"•  /nginx all (ver todo)  •  /nginx <filtro>[/]"
+            )
+        return lines
     except Exception as err:
-        return [
-            f"[{COLOR_ERROR}]✗ Error formateando logs de auditoría: {escape(str(err))}[/]"
-        ]
+        return [f"[{COLOR_ERROR}]✗ Error formateando registros de Nginx: {escape(str(err))}[/]"]
 
 
 def format_command_help(header: str, commands: list[tuple[str, str]]) -> list[str]:
@@ -991,7 +1549,7 @@ def format_card(title: str, shortcut: str, description: str) -> str:
     )
 
 
-def format_dot_matrix(current_page: int, total_pages: int) -> str:
+def format_dot_matrix(current_page: int, total_pages: int, *, compact: bool = False) -> str:
     """Renders a dot matrix pagination carousel indicator."""
     if total_pages <= 1:
         return f"[bold {COLOR_PRIMARY}]●[/]"
@@ -999,9 +1557,15 @@ def format_dot_matrix(current_page: int, total_pages: int) -> str:
         f"[bold {COLOR_PRIMARY}]●[/]" if i == current_page else f"[dim {COLOR_SUBTLE}]○[/]"
         for i in range(total_pages)
     ]
-    dots_str = "   ".join(dots)
+    dots_str = ("  " if compact else "   ").join(dots)
+    if compact:
+        return (
+            f"[dim {COLOR_DIM}]Pág {current_page + 1}/{total_pages}  •  [/]"
+            f"{dots_str}"
+            f"[dim {COLOR_DIM}]  •  \\[←/→][/]"
+        )
     return (
         f"[dim {COLOR_DIM}]PAGE {current_page + 1}/{total_pages}   •   [/]"
         f"{dots_str}"
-        f"[dim {COLOR_DIM}]   •   [← / PgUp] Prev  •  [→ / PgDn] Next[/]"
+        f"[dim {COLOR_DIM}]   •   \\[← / PgUp] Prev  •  \\[→ / PgDn] Next[/]"
     )

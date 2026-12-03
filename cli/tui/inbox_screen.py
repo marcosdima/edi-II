@@ -3,7 +3,7 @@ from typing import Any
 
 import requests
 from rich.markup import escape
-from textual import work
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical
@@ -20,6 +20,7 @@ from .theme import (
     COLOR_MUTED,
     COLOR_PRIMARY,
     COLOR_RULE,
+    apply_responsive_classes,
     format_dot_matrix,
     format_message_preview,
     format_system_event,
@@ -92,8 +93,12 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
                 yield Button("Crear", id="btn_create", variant="primary")
 
     def on_mount(self) -> None:
+        apply_responsive_classes(self)
         self.query_one("#modal_title", Input).focus()
         self._load_users_worker()
+
+    def on_resize(self, event: events.Resize) -> None:
+        apply_responsive_classes(self, event.size)
 
     @work(thread=True)
     def _load_users_worker(self) -> None:
@@ -191,6 +196,7 @@ class InboxScreen(BaseTUIScreen):
         self.cached_conversations: list[dict[str, Any]] = []
         self.current_page = 0
         self.total_pages = 1
+        self._grid_ready = False
 
     def compose(self) -> ComposeResult:
         """Compose layout: Header, Cards Grid, Dot Matrix Bar, Feedback Area, Bottom Panel."""
@@ -214,12 +220,18 @@ class InboxScreen(BaseTUIScreen):
         yield self.compose_bottom_panel(
             placeholder="Ingresá ID de sala (ej. 12, 0 para nueva) o: /login <usuario>, /users...",
             status_text=" [0] + Nueva Sala  •  Escribí ID o clickeá tarjeta  •  [PgUp/PgDn] Página  •  [Ctrl+R] Actualizar  •  [Esc] Volver",
+            compact_status_text=" [0] Nueva  •  ID o click  •  [←/→] Pág  •  [Ctrl+R] Act  •  [Esc] Volver",
             input_id="inbox_input",
             status_id="inbox_status",
         )
 
+    def on_responsive_resize(self, width: int, height: int) -> None:
+        if self._grid_ready and self.is_mounted:
+            self.render_grid()
+
     def on_mount(self) -> None:
         """Fetch inbox and focus input on startup."""
+        super().on_mount()
         self.query_one(Input).focus()
         self._sync_user_from_app()
         self.action_refresh()
@@ -271,47 +283,82 @@ class InboxScreen(BaseTUIScreen):
 
     def render_grid(self) -> None:
         """Render spacious cards for current page and update dot matrix indicator."""
+        self._grid_ready = True
         grid = self.query_one("#conversations_grid", Grid)
         grid.remove_children()
 
+        w = self.size.width or 80
+        h = self.size.height or 24
+        is_xs = w < 76
+        if is_xs:
+            card_inner_w = max(20, w - 8)
+        else:
+            side_pad = 8 if w >= 108 else 4
+            gutters = 4 if w >= 108 else 2
+            grid_w = max(48, min(w, 152) - side_pad - gutters)
+            card_inner_w = max(14, grid_w // 3 - 4)
+
+        sep_len = min(28, max(12, card_inner_w))
+        title_limit = max(12, min(24, card_inner_w - 5))
+        preview_len = max(14, min(38, card_inner_w - 4))
+
         all_cards: list[ConversationCard] = []
 
-        card_0_content = (
-            f"[bold {COLOR_PRIMARY}][ 0 ][/]\n"
-            f"[bold {COLOR_FOREGROUND}]Nueva Sala[/]\n\n"
-            f"[bold {COLOR_PRIMARY}]+[/]\n\n"
-            f"[dim {COLOR_MUTED}]Click o escribí '0'[/]\n"
-            f"[dim {COLOR_DIM}]para crear una sala[/]"
-        )
+        if is_xs and h < 28:
+            card_0_content = (
+                f"[bold {COLOR_PRIMARY}][ 0 ] + Nueva Sala[/]\n"
+                f"[dim {COLOR_MUTED}]Click o escribí '0' para crear una sala[/]"
+            )
+        elif h < 28 or w < 108:
+            card_0_content = (
+                f"[bold {COLOR_PRIMARY}][ 0 ][/]\n"
+                f"[bold {COLOR_FOREGROUND}]Nueva Sala[/]\n"
+                f"[bold {COLOR_PRIMARY}]+[/]\n"
+                f"[dim {COLOR_MUTED}]Click o escribí '0'[/]\n"
+                f"[dim {COLOR_DIM}]para crear una sala[/]"
+            )
+        else:
+            card_0_content = (
+                f"[bold {COLOR_PRIMARY}][ 0 ][/]\n"
+                f"[bold {COLOR_FOREGROUND}]Nueva Sala[/]\n\n"
+                f"[bold {COLOR_PRIMARY}]+[/]\n\n"
+                f"[dim {COLOR_MUTED}]Click o escribí '0'[/]\n"
+                f"[dim {COLOR_DIM}]para crear una sala[/]"
+            )
         all_cards.append(
             ConversationCard(conv_id=0, content=card_0_content, classes="conv-card card-new")
         )
 
+        max_msgs = 1 if (is_xs and h < 28) else (2 if h < 24 else 3)
         for c in self.cached_conversations:
             cid = c.get("id", 0)
             raw_title = c.get("title", "Untitled")
-            title = raw_title[:18] + "..." if len(raw_title) > 18 else raw_title
+            title = raw_title[:title_limit] + "..." if len(raw_title) > title_limit else raw_title
             last_msgs = c.get("last_messages", [])
 
             lines: list[str] = [
                 f"[bold {COLOR_PRIMARY}]#{cid}[/]  [bold #f5f5f5]{escape(title)}[/]",
-                f"[dim {COLOR_RULE}]────────────────────────────[/]",
             ]
+            if not (is_xs and h < 26):
+                lines.append(f"[dim {COLOR_RULE}]{'─' * sep_len}[/]")
 
             if last_msgs:
-                for m in last_msgs[-3:]:
+                for m in last_msgs[-max_msgs:]:
                     lines.append(
                         format_message_preview(
                             sender=m.get("sender", "unknown"),
                             content=m.get("content", ""),
                             created_at=m.get("created_at", ""),
                             current_user=self.current_user,
+                            max_len=preview_len,
                         )
                     )
             else:
-                lines.append("")
-                lines.append(f"       [dim {COLOR_DIM}](sala vacía)[/]")
-                lines.append(f"    [dim {COLOR_RULE}]Sin mensajes todavía[/]")
+                if not (is_xs and h < 28):
+                    lines.append("")
+                lines.append(f"[dim {COLOR_DIM}](sala vacía)[/]")
+                if card_inner_w >= 20 and not (is_xs and h < 26):
+                    lines.append(f"[dim {COLOR_RULE}]Sin mensajes todavía[/]")
 
             all_cards.append(
                 ConversationCard(conv_id=cid, content="\n".join(lines), classes="conv-card")
@@ -324,7 +371,7 @@ class InboxScreen(BaseTUIScreen):
             grid.mount(card)
 
         dots_label = self.query_one("#pagination_dots", Label)
-        dots_label.update(format_dot_matrix(self.current_page, self.total_pages))
+        dots_label.update(format_dot_matrix(self.current_page, self.total_pages, compact=is_xs))
 
     def action_next_page(self) -> None:
         """Switch to next page in carousel."""

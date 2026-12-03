@@ -372,3 +372,51 @@ def test_proxy_tester_health_fault_isolation_and_payload_413(mock_get, mock_post
     ok_payload, payload_lines = tester.simulate_attack(mode="payload")
     assert ok_payload is True
     assert any("REJECTED (413)" in line for line in payload_lines)
+
+
+def test_ngrok_tunnel_manager_lifecycle():
+    """Verify NgrokTunnelManager parses JSON logs, handles missing binary, and stops cleanly."""
+    import io
+
+    from cli.tunnel import NgrokTunnelManager
+
+    mgr = NgrokTunnelManager()
+
+    # Missing binary
+    with patch.object(mgr, "find_binary", return_value=None):
+        ok, url, msg = mgr.start("https://localhost:443")
+        assert ok is False and url == "" and "ngrok" in msg.lower()
+
+    # JSON parser
+    pub, err, _ = mgr._parse_log_line(
+        '{"lvl":"info","msg":"started tunnel","url":"https://abc999.ngrok-free.app"}'
+    )
+    assert pub == "https://abc999.ngrok-free.app" and err == ""
+    pub_e, err_e, _ = mgr._parse_log_line(
+        '{"lvl":"eror","msg":"failed to start tunnel","err":"ERR_NGROK_4018"}'
+    )
+    assert pub_e == "" and "ERR_NGROK_4018" in err_e
+
+    # Successful start + clean stop with mocked Popen
+    fake_stdout = io.StringIO(
+        '{"lvl":"info","msg":"starting web service"}\n'
+        '{"lvl":"info","msg":"started tunnel","url":"https://live123.ngrok-free.app"}\n'
+    )
+    mock_proc = MagicMock(stdout=fake_stdout)
+    mock_proc.poll.return_value = None
+
+    with (
+        patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
+        patch("cli.tunnel.subprocess.Popen", return_value=mock_proc),
+        patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
+    ):
+        ok, url, _ = mgr.start("https://localhost:443", timeout=2.0)
+        assert ok is True
+        assert url == "https://live123.ngrok-free.app"
+        assert mgr.is_running is True
+        assert mgr.public_url == "https://live123.ngrok-free.app"
+
+        mgr.stop()
+        mock_proc.terminate.assert_called_once()
+        assert mgr.is_running is False
+        assert mgr.public_url == ""

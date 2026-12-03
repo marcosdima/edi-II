@@ -1,7 +1,10 @@
 """Reusable click-to-copy command bar widget for the TUI log console."""
 
+import importlib.util
+import os
 import shutil
 import subprocess
+import sys
 
 from rich.markup import escape
 from textual.app import ComposeResult
@@ -10,21 +13,54 @@ from textual.css.query import NoMatches
 from textual.timer import Timer
 from textual.widgets import Input, Label
 
-from .theme import COLOR_INFO, COLOR_MUTED, COLOR_PRIMARY, COLOR_SUCCESS
+from .theme import COLOR_INFO, COLOR_MUTED, COLOR_PRIMARY, COLOR_SUCCESS, COLOR_WARNING
+
+_TK_CLIPBOARD_PROC: subprocess.Popen[bytes] | None = None
+
+_TK_CLIPBOARD_SCRIPT = """
+import sys, tkinter as tk
+text = sys.stdin.read()
+root = tk.Tk()
+root.withdraw()
+root.clipboard_clear()
+root.clipboard_append(text)
+root.update()
+def _poll():
+    try:
+        if root.clipboard_get() != text:
+            root.destroy()
+            return
+    except tk.TclError:
+        root.destroy()
+        return
+    root.after(2000, _poll)
+root.after(2000, _poll)
+root.after(300000, root.destroy)
+root.mainloop()
+""".strip()
 
 
 def copy_text_to_system_clipboard(text: str) -> bool:
-    """Non-blocking best-effort copy to OS clipboard (Wayland/X11/macOS).
+    """Non-blocking best-effort copy to OS clipboard (Wayland/X11/macOS/Tkinter fallback).
 
     Uses DEVNULL for stdout/stderr so background clipboard daemons like xclip
     never block waiting on open pipe descriptors.
     """
-    candidates: list[list[str]] = [
-        ["wl-copy"],
-        ["xclip", "-selection", "clipboard"],
-        ["xsel", "--clipboard", "--input"],
-        ["pbcopy"],
-    ]
+    global _TK_CLIPBOARD_PROC
+
+    candidates: list[list[str]] = []
+    if os.environ.get("WAYLAND_DISPLAY"):
+        candidates.append(["wl-copy"])
+    candidates.extend(
+        [
+            ["xclip", "-selection", "clipboard"],
+            ["xsel", "--clipboard", "--input"],
+            ["pbcopy"],
+        ]
+    )
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        candidates.append(["wl-copy"])
+
     for cmd in candidates:
         if shutil.which(cmd[0]):
             try:
@@ -40,6 +76,30 @@ def copy_text_to_system_clipboard(text: str) -> bool:
                 return True
             except OSError:
                 continue
+
+    has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if has_display and importlib.util.find_spec("tkinter") is not None:
+        if _TK_CLIPBOARD_PROC is not None and _TK_CLIPBOARD_PROC.poll() is None:
+            try:
+                _TK_CLIPBOARD_PROC.terminate()
+            except OSError:
+                pass
+        try:
+            tk_proc = subprocess.Popen(
+                [sys.executable, "-c", _TK_CLIPBOARD_SCRIPT],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            if tk_proc.stdin is not None:
+                tk_proc.stdin.write(text.encode("utf-8"))
+                tk_proc.stdin.close()
+            _TK_CLIPBOARD_PROC = tk_proc
+            return True
+        except OSError:
+            return False
+
     return False
 
 
@@ -53,7 +113,7 @@ class CopyCommandBar(Horizontal):
 
     def compose(self) -> ComposeResult:
         yield Label("", classes="copy-cmd-text")
-        yield Label("[ Copiar ]", classes="copy-cmd-btn")
+        yield Label(f"[bold {COLOR_INFO}]\\[ Copiar • Ctrl+Y ][/]", classes="copy-cmd-btn")
 
     def _stop_copied_timer(self) -> None:
         if self._copied_timer is not None:
@@ -74,7 +134,9 @@ class CopyCommandBar(Horizontal):
         self.query_one(".copy-cmd-text", Label).update(
             f"[bold {COLOR_INFO}]CMD[/]  [{COLOR_PRIMARY}]{escape(self.command)}[/]"
         )
-        self.query_one(".copy-cmd-btn", Label).update(f"[bold {COLOR_INFO}][ Copiar ][/]")
+        self.query_one(".copy-cmd-btn", Label).update(
+            f"[bold {COLOR_INFO}]\\[ Copiar • Ctrl+Y ][/]"
+        )
 
     def clear_command(self) -> None:
         """Hide and reset the copy bar."""
@@ -91,9 +153,13 @@ class CopyCommandBar(Horizontal):
         if not self.command or not self.is_mounted:
             return False
         self.app.copy_to_clipboard(self.command)
-        copy_text_to_system_clipboard(self.command)
+        sys_ok = copy_text_to_system_clipboard(self.command)
         self.add_class("copied")
-        self.query_one(".copy-cmd-btn", Label).update(f"[bold {COLOR_SUCCESS}]✓ Copiado[/]")
+        btn = self.query_one(".copy-cmd-btn", Label)
+        if sys_ok:
+            btn.update(f"[bold {COLOR_SUCCESS}]✓ Copiado[/]")
+        else:
+            btn.update(f"[bold {COLOR_WARNING}]✓ OSC52 (sin xclip/xsel)[/]")
         self._stop_copied_timer()
         self._copied_timer = self.set_timer(2.0, self._reset_btn_label)
         return True
@@ -104,7 +170,9 @@ class CopyCommandBar(Horizontal):
             return
         self.remove_class("copied")
         if self.command:
-            self.query_one(".copy-cmd-btn", Label).update(f"[bold {COLOR_MUTED}][ Copiar ][/]")
+            self.query_one(".copy-cmd-btn", Label).update(
+                f"[bold {COLOR_MUTED}]\\[ Copiar • Ctrl+Y ][/]"
+            )
 
     def on_click(self) -> None:
         """Copy the command on click and restore focus to the screen input."""

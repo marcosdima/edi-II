@@ -25,6 +25,7 @@ from cli.tui.theme import (
     format_log_line,
     format_nginx_audit_lines,
     format_system_event,
+    parse_nginx_filter,
 )
 
 
@@ -276,12 +277,12 @@ def test_main_screen_cards_and_ai_slash_commands():
                 assert palette.display is True
                 assert palette.option_count == len(MainScreen.SCREEN_COMMANDS)
 
-                main_inp.value = "/au"
+                main_inp.value = "/ng"
                 await pilot.pause()
                 assert palette.display is True
                 await pilot.press("tab")
                 await pilot.pause()
-                assert main_inp.value == "/audit"
+                assert main_inp.value == "/nginx "
                 assert palette.display is False
 
                 main_inp.value = ""
@@ -680,10 +681,13 @@ def test_log_formatters_docker_audit_and_security():
     assert any(COLOR_SUCCESS in line and "Started" in line for line in up_lines)
     assert any(COLOR_ERROR in line and "Error" in line for line in up_lines)
 
-    # Nginx audit log formatting
+    # Nginx connection & attempt log formatting (filtering startup & duplicate rate-limit noise)
     audit_raw = (
+        "reverse-proxy  | /docker-entrypoint.sh: Configuration complete; ready for start up\n"
+        "reverse-proxy  | 2026/12/03 14:33:02 [notice] 1#1: start worker process 23\n"
+        'reverse-proxy  | 2026/12/03 14:33:02 [error] 23#23: *295 limiting requests, excess: 10.435 by zone "ai_limit", client: 172.18.0.1\n'
         'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:12 +0000] "GET /api/chat/health HTTP/1.1" '
-        'status=200 bytes=45 rt=0.002 urt="0.001" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="AR" ua="test"\n'
+        'status=200 bytes=45 rt=0.002 urt="0.001" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="-" ua="test"\n'
         'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:13 +0000] "GET /api/ai/health HTTP/1.1" '
         'status=429 bytes=72 rt=0.000 urt="-" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="KP" ua="test"'
     )
@@ -693,10 +697,44 @@ def test_log_formatters_docker_audit_and_security():
         COLOR_SUCCESS in audit_lines[0]
         and "[200]" in audit_lines[0]
         and "TLSv1.3" in audit_lines[0]
+        and "geo=-" not in audit_lines[0]
     )
     assert (
-        COLOR_WARNING in audit_lines[1] and "[429]" in audit_lines[1] and "geo=KP" in audit_lines[1]
+        COLOR_WARNING in audit_lines[1]
+        and "[429]" in audit_lines[1]
+        and "geo=KP" in audit_lines[1]
+        and "limitado" in audit_lines[1]
     )
+    assert len(format_nginx_audit_lines(audit_raw, limit=1)) == 1
+
+    # Default /nginx filter excludes /health noise and keeps real endpoints
+    mixed_raw = (
+        audit_raw + "\n"
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:14 +0000] "POST /api/chat/conversations HTTP/1.1" '
+        'status=201 bytes=120 rt=0.011 urt="0.010" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="AR" ua="test"\n'
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:15 +0000] "GET /api/chat/ws/conversations/1 HTTP/1.1" '
+        'status=101 bytes=0 rt=1.000 urt="1.000" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="AR" ua="test"'
+    )
+    excl_h, q_def, lbl_def = parse_nginx_filter("")
+    assert excl_h is True and q_def is None and lbl_def == "sin /health"
+    no_health = format_nginx_audit_lines(mixed_raw, exclude_health=excl_h, query=q_def)
+    assert any("/api/chat/conversations" in ln for ln in no_health)
+    assert any("(WS)" in ln for ln in no_health)
+    assert not any("/api/chat/health" in ln or "/api/ai/health" in ln for ln in no_health)
+    assert any("2 consulta(s) /health ocultadas" in ln for ln in no_health)
+
+    # Explicit status/text/all filters
+    excl_429, q_429, _ = parse_nginx_filter("429")
+    only_429 = format_nginx_audit_lines(mixed_raw, exclude_health=excl_429, query=q_429)
+    assert len(only_429) == 1 and "[429]" in only_429[0]
+
+    excl_all, q_all, _ = parse_nginx_filter("all")
+    all_lines = format_nginx_audit_lines(mixed_raw, exclude_health=excl_all, query=q_all)
+    assert len(all_lines) == 4
+
+    # Only-health logs show clear guidance message when excluded
+    only_health_msg = format_nginx_audit_lines(audit_raw, exclude_health=True)
+    assert len(only_health_msg) == 1 and "/nginx all" in only_health_msg[0]
 
     # Tester log line formatting
     assert COLOR_INFO in format_log_line("─── Test 6: Perimeter Access Control ───")
@@ -728,14 +766,17 @@ def test_proxy_tester_emits_security_output_to_tui_sink():
     assert any("X-Frame-Options" in line for line in captured)
 
 
-def test_server_screen_has_six_cards_and_step_by_step_run_all():
-    """Verify ServerScreen unified test entrypoint (6 cards) and step_wait pause/cancel in run_all."""
+def test_server_screen_has_seven_cards_and_step_by_step_run_all():
+    """Verify ServerScreen unified test entrypoint (7 cards including ngrok) and 5-step proxy suite."""
     from cli.tester import ProxyTester
     from cli.tui.server_screen import SERVER_CARDS
 
-    assert len(SERVER_CARDS) == 6
-    assert SERVER_CARDS[-1][0] == "6"
-    assert SERVER_CARDS[-1][3] == "action_run_tests"
+    assert len(SERVER_CARDS) == 7
+    assert SERVER_CARDS[4][1] == "REGISTROS NGINX"
+    assert SERVER_CARDS[5][0] == "6"
+    assert SERVER_CARDS[5][3] == "action_run_tests"
+    assert SERVER_CARDS[6][0] == "7"
+    assert SERVER_CARDS[6][3] == "action_toggle_tunnel"
 
     captured: list[str] = []
     pauses: list[tuple[int, int, str]] = []
@@ -749,18 +790,36 @@ def test_server_screen_has_six_cards_and_step_by_step_run_all():
     with (
         patch.object(tester, "test_http_redirect", return_value=True),
         patch.object(tester, "test_gateway_root", return_value=True),
+        patch.object(tester, "test_security_headers", return_value=True) as mock_sec,
         patch.object(tester, "test_chat_service", return_value=True) as mock_chat,
+        patch.object(tester, "test_ai_service", return_value=True) as mock_ai,
     ):
         ok = tester.run_all(step_wait=_step_wait)
 
     assert ok is False
     assert len(pauses) == 2
-    assert pauses[0][0] == 1 and pauses[0][1] == 7
-    assert pauses[1][0] == 2 and pauses[1][1] == 7
+    assert pauses[0][0] == 1 and pauses[0][1] == 5
+    assert pauses[1][0] == 2 and pauses[1][1] == 5
+    mock_sec.assert_not_called()
     mock_chat.assert_not_called()
-    assert any("[1/7]" in line for line in captured)
-    assert any("[2/7]" in line for line in captured)
+    mock_ai.assert_not_called()
+    assert any("[1/5]" in line for line in captured)
+    assert any("[2/5]" in line for line in captured)
     assert any("Probar manual: curl -i " in line for line in captured)
+
+    # Full 5-step run also excludes chat & AI tests
+    with (
+        patch.object(tester, "test_http_redirect", return_value=True),
+        patch.object(tester, "test_gateway_root", return_value=True),
+        patch.object(tester, "test_security_headers", return_value=True),
+        patch.object(tester, "test_access_control", return_value=True),
+        patch.object(tester, "test_rate_limiting", return_value=True),
+        patch.object(tester, "test_chat_service", return_value=True) as mock_chat_full,
+        patch.object(tester, "test_ai_service", return_value=True) as mock_ai_full,
+    ):
+        assert tester.run_all() is True
+        mock_chat_full.assert_not_called()
+        mock_ai_full.assert_not_called()
 
 
 def test_copy_command_bar_copies_on_click():
@@ -883,3 +942,309 @@ def test_step_loader_animation_lifecycle_and_hooks():
         )
     assert len(started) == 1 and started[0][0] == 1
     assert len(ended) == 1 and ended[0][3] is True and "curl -i" in ended[0][4]
+
+
+def test_responsive_dashboard_layouts_and_resizing():
+    """Verify dashboard cards, centered input, and breakpoints adapt from netbook to wide PC."""
+    from cli.tui.main_screen import MenuCard
+
+    async def _test():
+        screen = ServerScreen(auto_start=False)
+        app = ProxyApp(initial_screen=screen)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            assert screen.has_class("-narrow") is True
+            assert screen.has_class("-short") is True
+            assert screen.has_class("-dash-stacked") is True
+
+            menu = screen.query_one("#main_menu_list")
+            cards = list(screen.query(MenuCard))
+            assert len(cards) == 7
+            # All 7 cards fit inside stacked top grid without vertical clipping
+            assert all(
+                c.region.y + c.region.height <= menu.region.y + menu.region.height for c in cards
+            )
+
+            # Bottom input wrapper remains horizontally centered
+            wrap = screen.query_one(".tui-input-wrapper")
+            assert abs((80 - wrap.region.width) // 2 - wrap.region.x) <= 1
+
+            # Resize to 100x28 netbook: side-by-side compact cards all fit without scrolling
+            await pilot.resize_terminal(100, 28)
+            await pilot.pause()
+            assert screen.has_class("-narrow") is True
+            assert screen.has_class("-short") is True
+            assert screen.has_class("-dash-stacked") is False
+            menu = screen.query_one("#main_menu_list")
+            assert menu.virtual_size.height <= menu.region.height
+
+            # Resize to 140x40 PC: spacious cards fit cleanly without scrollbar
+            await pilot.resize_terminal(140, 40)
+            await pilot.pause()
+            assert screen.has_class("-narrow") is False
+            assert screen.has_class("-short") is False
+            menu = screen.query_one("#main_menu_list")
+            assert menu.virtual_size.height <= menu.region.height
+
+            # Resize to 180x50 wide PC: workspace stays centered with max-width
+            await pilot.resize_terminal(180, 50)
+            await pilot.pause()
+            assert screen.has_class("-wide") is True
+            ws = screen.query_one("#main_workspace")
+            assert ws.region.width < 180
+            assert abs((180 - ws.region.width) // 2 - ws.region.x) <= 1
+
+    asyncio.run(_test())
+
+
+def test_responsive_dialogs_and_small_viewports():
+    """Verify ClientConnectScreen, NewConversationModal, RoleSelectScreen, and InboxScreen fit 80x24 and 68x22."""
+    from textual.widgets import Button
+
+    async def _test():
+        # ClientConnectScreen at 80x24 fits inside viewport with centered panel and visible buttons
+        conn_screen = ClientConnectScreen()
+        app_conn = ProxyApp(initial_screen=conn_screen)
+        async with app_conn.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            panel = conn_screen.query_one("#connect_panel")
+            btn_connect = conn_screen.query_one("#btn_connect", Button)
+            assert panel.region.y >= 0
+            assert panel.region.y + panel.region.height <= 24
+            assert btn_connect.region.y + btn_connect.region.height <= 24
+
+        # NewConversationModal at 80x24 does not overflow vertically
+        with patch.object(
+            NewConversationModal,
+            "api_get",
+            return_value=MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "users": [{"username": u} for u in ("profe", "lucas", "ana", "sofia", "diego")]
+                },
+            ),
+        ):
+            modal = NewConversationModal(current_user="marcos")
+            app_modal = ProxyApp(initial_screen=modal)
+            async with app_modal.run_test(size=(80, 24)) as pilot:
+                await pilot.pause()
+                dlg = modal.query_one("#new_conv_dialog")
+                btn_create = modal.query_one("#btn_create", Button)
+                assert dlg.region.y >= 0
+                assert dlg.region.y + dlg.region.height <= 24
+                assert btn_create.region.y + btn_create.region.height <= 24
+
+        # RoleSelectScreen at 68x22 switches to vertical stack (-xs)
+        role_screen = RoleSelectScreen()
+        app_role = ProxyApp(initial_screen=role_screen)
+        async with app_role.run_test(size=(68, 22)) as pilot:
+            await pilot.pause()
+            assert role_screen.has_class("-xs") is True
+            btn_s = role_screen.query_one("#btn_server", Button)
+            btn_c = role_screen.query_one("#btn_client", Button)
+            assert btn_c.region.y >= btn_s.region.y + btn_s.region.height
+
+        # InboxScreen at 68x22 stacks cards cleanly and keeps 3-item pagination
+        with (
+            patch.object(
+                InboxScreen,
+                "api_get",
+                return_value=MagicMock(
+                    status_code=200,
+                    json=lambda: {
+                        "conversations": [
+                            {
+                                "id": 1,
+                                "title": "Proyecto",
+                                "last_messages": [
+                                    {
+                                        "sender": "profe",
+                                        "content": "Hola",
+                                        "created_at": "2026-12-03T10:00:00",
+                                    }
+                                ],
+                            }
+                        ]
+                    },
+                ),
+            ),
+            patch.object(
+                InboxScreen, "api_post", return_value=MagicMock(status_code=200, json=lambda: {})
+            ),
+        ):
+            inbox = InboxScreen(current_user="marcos")
+            app_inbox = ProxyApp(initial_screen=inbox)
+            async with app_inbox.run_test(size=(68, 22)) as pilot:
+                await pilot.pause()
+                assert inbox.has_class("-xs") is True
+                cards = list(inbox.query(".conv-card"))
+                assert len(cards) == 2
+                assert cards[1].region.y >= cards[0].region.y + cards[0].region.height
+
+    asyncio.run(_test())
+
+
+def test_clipboard_tkinter_fallback_and_ctrl_y_shortcut(monkeypatch):
+    """Verify Tk X11 fallback when xclip/xsel/wl-copy are missing and Ctrl+Y copies active command."""
+    from cli.tui.copy_bar import CopyCommandBar, copy_text_to_system_clipboard
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    mock_proc = MagicMock(stdin=MagicMock())
+    mock_proc.poll.return_value = None
+
+    with (
+        patch("cli.tui.copy_bar.shutil.which", return_value=None),
+        patch("cli.tui.copy_bar.importlib.util.find_spec", return_value=object()),
+        patch("cli.tui.copy_bar.subprocess.Popen", return_value=mock_proc) as mock_popen,
+    ):
+        assert copy_text_to_system_clipboard("curl -k -i https://localhost/") is True
+        mock_popen.assert_called_once()
+        mock_proc.stdin.write.assert_called_once_with(b"curl -k -i https://localhost/")
+
+    async def _test_shortcut():
+        screen = ServerScreen(auto_start=False)
+        app = ProxyApp(initial_screen=screen)
+        with (
+            patch.object(app, "copy_to_clipboard") as mock_osc52,
+            patch("cli.tui.copy_bar.copy_text_to_system_clipboard", return_value=True) as mock_sys,
+        ):
+            async with app.run_test() as pilot:
+                bar = screen.query_one("#server_copy_bar", CopyCommandBar)
+                bar.set_command("curl -k -I https://localhost/")
+                await pilot.pause()
+                await pilot.press("ctrl+y")
+                await pilot.pause()
+                mock_osc52.assert_called_once_with("curl -k -I https://localhost/")
+                mock_sys.assert_called_once_with("curl -k -I https://localhost/")
+                assert bar.has_class("copied") is True
+
+    asyncio.run(_test_shortcut())
+
+
+def test_server_screen_ngrok_tunnel_toggle_and_guards():
+    """Verify ServerScreen card 7 / /tunnel handles missing ngrok, closed port, and active toggle."""
+    from cli.tui.copy_bar import CopyCommandBar
+    from cli.tui.main_screen import MenuCard
+
+    async def _test():
+        screen = ServerScreen(auto_start=False)
+        app = ProxyApp(initial_screen=screen)
+        with (
+            patch.object(app, "copy_to_clipboard") as mock_osc52,
+            patch(
+                "cli.tui.server_screen.copy_text_to_system_clipboard", return_value=True
+            ) as mock_sys,
+        ):
+            async with app.run_test(size=(100, 28)) as pilot:
+                card = screen.query_one("#card_tunnel", MenuCard)
+                bar = screen.query_one("#server_copy_bar", CopyCommandBar)
+
+                # 1. Missing ngrok binary
+                with patch.object(screen.tunnel, "find_binary", return_value=None):
+                    screen.action_toggle_tunnel()
+                    await pilot.pause()
+                    await pilot.pause()
+                    assert card.has_class("menu-card-active") is False
+
+                # 2. Local port closed
+                with (
+                    patch.object(screen.tunnel, "find_binary", return_value="/usr/local/bin/ngrok"),
+                    patch.object(screen.tunnel, "is_local_port_open", return_value=False),
+                ):
+                    screen.action_toggle_tunnel()
+                    await pilot.pause()
+                    await pilot.pause()
+                    assert card.has_class("menu-card-active") is False
+
+                # 3. Successful start + stop toggle via /tunnel
+                running = {"state": False}
+
+                def _start(_target_url: str, timeout: float = 12.0):
+                    running["state"] = True
+                    return True, "https://demo123.ngrok-free.app", "Túnel ngrok activo."
+
+                def _stop():
+                    running["state"] = False
+
+                with (
+                    patch.object(screen.tunnel, "find_binary", return_value="/usr/local/bin/ngrok"),
+                    patch.object(screen.tunnel, "is_local_port_open", return_value=True),
+                    patch.object(screen.tunnel, "start", side_effect=_start),
+                    patch.object(screen.tunnel, "stop", side_effect=_stop) as mock_stop,
+                    patch.object(
+                        type(screen.tunnel),
+                        "is_running",
+                        new_callable=lambda: property(lambda _self: running["state"]),
+                    ),
+                ):
+                    inp = screen.query_one(Input)
+                    inp.value = "/tunnel"
+                    await pilot.press("enter")
+                    await pilot.pause()
+                    await pilot.pause()
+
+                    assert card.has_class("menu-card-active") is True
+                    assert bar.display is True
+                    assert bar.command == "https://demo123.ngrok-free.app"
+                    mock_osc52.assert_called_with("https://demo123.ngrok-free.app")
+                    mock_sys.assert_called_with("https://demo123.ngrok-free.app")
+
+                    # Toggle off
+                    await pilot.click("#card_tunnel")
+                    await pilot.pause()
+                    await pilot.pause()
+                    mock_stop.assert_called()
+                    assert card.has_class("menu-card-active") is False
+
+    asyncio.run(_test())
+
+
+def test_ai_screen_and_chat_ai_render_markdown():
+    """Verify AIScreen and ChatScreen render AI responses via Rich Markdown instead of raw text."""
+    from textual.widgets import RichLog
+
+    async def _test():
+        with (
+            patch.object(AIScreen, "api_get") as mock_get,
+            patch.object(AIScreen, "api_post") as mock_post,
+        ):
+            mock_get.return_value = MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "configuration": {
+                        "provider": "groq",
+                        "default_model": "llama-3.3-70b",
+                        "api_key_configured": True,
+                    }
+                },
+            )
+            mock_post.return_value = MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "response": {
+                        "reply": "## Nginx\n\n- **TLS** termination\n- `X-Real-IP` header",
+                        "latency_ms": 12.5,
+                        "is_fallback": False,
+                    }
+                },
+            )
+
+            screen = AIScreen()
+            app = ProxyApp(initial_screen=screen)
+            async with app.run_test(size=(90, 24)) as pilot:
+                inp = screen.query_one(Input)
+                inp.value = "Que hace Nginx?"
+                await pilot.press("enter")
+                await pilot.pause()
+                await pilot.pause()
+
+                log = screen.query_one(RichLog)
+                rendered = "\n".join(strip.text for strip in log.lines)
+                assert "Nginx" in rendered
+                assert "TLS termination" in rendered
+                assert "•" in rendered
+                assert "**TLS**" not in rendered
+                assert "## Nginx" not in rendered
+
+    asyncio.run(_test())

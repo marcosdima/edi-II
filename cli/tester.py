@@ -601,17 +601,6 @@ class ProxyTester:
                 f"curl -k -i {self.config.full_https_url}/",
             ),
             (
-                "Flujo de Chat (/api/chat/)",
-                self.test_chat_service,
-                f'curl -k -H "X-Country-Code: AR" {self.config.full_https_url}/api/chat/users',
-            ),
-            (
-                "Microservicio de IA (/api/ai/)",
-                self.test_ai_service,
-                f"curl -k -X POST {self.config.full_https_url}/api/ai/generate "
-                '-H "Content-Type: application/json" -d \'{"prompt":"Que es un reverse proxy?"}\'',
-            ),
-            (
                 "Cabeceras de Seguridad y Hardening",
                 self.test_security_headers,
                 f"curl -k -I {self.config.full_https_url}/",
@@ -668,5 +657,5 @@ class ProxyTester:
         elif all_passed:
             self._emit(Colors.ok("Todas las pruebas end-to-end del proxy pasaron correctamente."))
         else:
-            self._emit(Colors.err("Algunas pruebas fallaron. Revisá los logs con /audit."))
+            self._emit(Colors.err("Algunas pruebas fallaron. Revisá los registros con /nginx."))
         return all_passed

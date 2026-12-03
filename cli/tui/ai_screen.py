@@ -1,6 +1,7 @@
 from typing import Any
 
 import requests
+from rich.markdown import Markdown
 from rich.markup import escape
 from textual import work
 from textual.app import ComposeResult
@@ -51,11 +52,13 @@ class AIScreen(BaseTUIScreen):
         yield self.compose_bottom_panel(
             placeholder="Escribí tu consulta o /help, /model <nombre>, /temp <0.0-2.0>, /sys <prompt>...",
             status_text=" Escribí / para comandos  •  [Esc] Volver  •  [Ctrl+L] Limpiar  •  Escribí un prompt",
+            compact_status_text=" / Comandos  •  [Esc] Volver  •  [Ctrl+L] Limpiar",
             input_id="ai_input",
             status_id="ai_status",
         )
 
     def on_mount(self) -> None:
+        super().on_mount()
         self.query_one(Input).focus()
         self.fetch_info()
 
@@ -115,8 +118,10 @@ class AIScreen(BaseTUIScreen):
                 if is_fallback
                 else f"[dim {COLOR_DIM}]({latency} ms)[/]"
             )
-            log.write(f"{escape(reply)}\n  {tag}")
-            status.update(" [Esc] Back to Menu  •  Ready")
+            if reply:
+                log.write(Markdown(reply, code_theme="ansi_dark"))
+            log.write(f"  {tag}")
+            status.update(" [Esc] Volver  •  Listo")
         elif res.status_code == 429:
             log.write(format_system_event("HTTP 429: Rate limited by Nginx. Slow down."))
             status.update(" [!] Rate limited.")

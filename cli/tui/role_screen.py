@@ -1,5 +1,6 @@
 """Landing role-selection screen with two huge buttons: Server vs Client."""
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -9,6 +10,7 @@ from textual.widgets import Button
 from ..config import ProxyConfig, get_proxy_config
 from .client_screen import ClientConnectScreen
 from .server_screen import ServerScreen
+from .theme import apply_responsive_classes
 
 
 class RoleSelectScreen(Screen[None]):
@@ -43,7 +45,11 @@ class RoleSelectScreen(Screen[None]):
             )
 
     def on_mount(self) -> None:
+        apply_responsive_classes(self)
         self.query_one("#btn_server", Button).focus()
+
+    def on_resize(self, event: events.Resize) -> None:
+        apply_responsive_classes(self, event.size)
 
     def action_focus_server(self) -> None:
         self.query_one("#btn_server", Button).focus()

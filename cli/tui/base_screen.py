@@ -6,13 +6,20 @@ from typing import Any
 import requests
 from textual import events
 from textual.containers import Horizontal, Vertical
+from textual.geometry import Size
 from textual.screen import Screen
-from textual.widgets import Input, Label, OptionList, RichLog
+from textual.widgets import Input, Label, OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
 from ..client import ProxyClient
 from ..config import ProxyConfig, get_proxy_config
-from .theme import COLOR_DIM, COLOR_PRIMARY, format_command_help
+from .theme import (
+    COLOR_DIM,
+    COLOR_MUTED,
+    COLOR_PRIMARY,
+    apply_responsive_classes,
+    format_command_help,
+)
 from .toast import ExpandableToast
 
 
@@ -42,10 +49,69 @@ class BaseTUIScreen(Screen[None]):
         self._input_widget_id = "input"
         self._status_widget_id = "status_bar"
         self._default_status_text = ""
+        self._compact_status_text = ""
         self._input_history: list[str] = []
         self._history_index: int | None = None
         self._history_draft = ""
         self._suppress_palette_once = False
+
+    def on_mount(self) -> None:
+        """Apply initial responsive layout classes."""
+        self._sync_responsive_layout()
+
+    def on_resize(self, event: events.Resize) -> None:
+        """Update responsive layout classes and hooks when terminal dimensions change."""
+        self._sync_responsive_layout(event.size)
+
+    def _active_default_status(self, width: int | None = None) -> str:
+        w = width if width is not None else self.size.width
+        if self._compact_status_text and w and (w < 96 or w < len(self._default_status_text) + 2):
+            return self._compact_status_text
+        return self._default_status_text
+
+    def _sync_responsive_layout(self, size: Size | None = None) -> None:
+        w, h = apply_responsive_classes(self, size)
+        if self._default_status_text:
+            target = self._active_default_status(w)
+            try:
+                status_lbl = self.query_one(f"#{self._status_widget_id}", Label)
+                current = str(status_lbl.content)
+                if current in (self._default_status_text, self._compact_status_text):
+                    status_lbl.update(target)
+            except Exception:
+                pass
+        self.on_responsive_resize(w, h)
+
+    def on_responsive_resize(self, width: int, height: int) -> None:
+        """Hook for subclasses to adapt dynamic content on viewport resize."""
+
+    @staticmethod
+    def sync_dashboard_hero(
+        screen: Screen[Any],
+        *,
+        title: str,
+        full_subtitle: str,
+        compact_subtitle: str,
+        esc_label: str,
+        width: int,
+        height: int,
+    ) -> None:
+        """Update a dashboard `.main-hero` widget between 2-line spacious and 1-line compact."""
+        try:
+            hero = screen.query_one(".main-hero", Static)
+        except Exception:
+            return
+        if width < 76:
+            hero.update(
+                f"[bold {COLOR_PRIMARY}]{title}[/]  [dim {COLOR_MUTED}]•  \\[Esc] {esc_label}[/]"
+            )
+        elif width < 108 or height < 35:
+            hero.update(
+                f"[bold {COLOR_PRIMARY}]{title}[/]  "
+                f"[dim {COLOR_MUTED}]•  {compact_subtitle}  •  \\[Esc] {esc_label}[/]"
+            )
+        else:
+            hero.update(f"[bold {COLOR_PRIMARY}]{title}[/]\n[dim {COLOR_MUTED}]{full_subtitle}[/]")
 
     def record_input_history(self, text: str) -> None:
         """Store submitted input in history and reset navigation cursor."""
@@ -96,19 +162,25 @@ class BaseTUIScreen(Screen[None]):
         *,
         input_id: str,
         status_id: str,
+        compact_status_text: str | None = None,
     ) -> Vertical:
         """Build the bottom dock with slash-command selector popup + input panel."""
         self._input_widget_id = input_id
         self._status_widget_id = status_id
         self._default_status_text = status_text
+        self._compact_status_text = compact_status_text or status_text
+        initial_status = self._active_default_status()
         return Vertical(
             OptionList(id="command_palette"),
             Vertical(
-                Vertical(
-                    Input(placeholder=placeholder, classes="tui-input", id=input_id),
-                    Label(status_text, classes="tui-status-bar", id=status_id),
-                    classes="tui-input-wrapper",
+                Horizontal(
+                    Vertical(
+                        Input(placeholder=placeholder, classes="tui-input", id=input_id),
+                        classes="tui-input-wrapper",
+                    ),
+                    classes="tui-input-row",
                 ),
+                Label(initial_status, classes="tui-status-bar", id=status_id, markup=False),
                 classes="tui-bottom-panel",
             ),
             classes="tui-bottom-dock",
@@ -135,7 +207,7 @@ class BaseTUIScreen(Screen[None]):
         raw = event.value.lstrip()
         if not raw.startswith("/"):
             self._hide_command_palette()
-            self._update_status_bar(self._default_status_text)
+            self._update_status_bar(self._active_default_status())
             return
 
         commands = self.get_commands()
@@ -161,9 +233,11 @@ class BaseTUIScreen(Screen[None]):
             self._update_status_bar(" Sin coincidencias. Escribí /help para ver los comandos.")
             return
 
+        usage_width = 16 if (self.size.width and self.size.width < 76) else 22
         for cmd in matches:
             label = (
-                f"[bold {COLOR_PRIMARY}]{cmd.usage:<22}[/]  [dim {COLOR_DIM}]{cmd.description}[/]"
+                f"[bold {COLOR_PRIMARY}]{cmd.usage:<{usage_width}}[/]  "
+                f"[dim {COLOR_DIM}]{cmd.description}[/]"
             )
             palette.add_option(Option(label, id=cmd.name))
 
@@ -181,7 +255,7 @@ class BaseTUIScreen(Screen[None]):
         cmd_name = event.option_id
         cmd_spec = next((c for c in self.get_commands() if c.name == cmd_name), None)
         self._hide_command_palette()
-        self._update_status_bar(self._default_status_text)
+        self._update_status_bar(self._active_default_status())
 
         inp = self.query_one(f"#{self._input_widget_id}", Input)
         inp.focus()
@@ -214,7 +288,7 @@ class BaseTUIScreen(Screen[None]):
                     opt = palette.get_option_at_index(idx)
                     cmd_spec = next((c for c in self.get_commands() if c.name == opt.id), None)
                     self._hide_command_palette()
-                    self._update_status_bar(self._default_status_text)
+                    self._update_status_bar(self._active_default_status())
                     inp = self.query_one(f"#{self._input_widget_id}", Input)
                     inp.focus()
                     if cmd_spec:
@@ -225,7 +299,7 @@ class BaseTUIScreen(Screen[None]):
                 event.stop()
             elif event.key == "escape":
                 self._hide_command_palette()
-                self._update_status_bar(self._default_status_text)
+                self._update_status_bar(self._active_default_status())
                 self.query_one(f"#{self._input_widget_id}", Input).focus()
                 event.stop()
             return
