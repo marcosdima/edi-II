@@ -26,7 +26,7 @@ COLOR_INFO = "#38bdf8"
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _AUDIT_LOG_RE = re.compile(
-    r"(?:(?P<svc>[a-zA-Z0-9_.-]+)\s*\|\s*)?"
+    r"(?:(?P<svc>[a-zA-Z0-9_.-]+)\s*\|\s*)?"  # optional Docker service prefix
     r"(?P<ip>\S+)\s+-\s+\[(?P<ts>[^\]]+)\]\s+"
     r'"(?P<method>[A-Z]+)\s+(?P<path>\S+)\s+[^"]*"\s+'
     r"status=(?P<status>\d{3})\s+bytes=(?P<bytes>\d+)\s+"
@@ -883,6 +883,7 @@ def format_docker_compose_output(raw_output: str) -> list[str]:
     cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
     result: list[str] = []
     seen_recent: set[str] = set()
+    seen_container_events: set[str] = set()
 
     for raw_line in cleaned.splitlines():
         # Handle carriage-return progress updates by keeping the final segment
@@ -891,12 +892,25 @@ def format_docker_compose_output(raw_output: str) -> list[str]:
         line = raw_line.strip()
         if not line:
             continue
+        lower = line.lower()
+
         # Skip noisy Docker progress header repetitions
         if line.startswith("[+] Running ") and line in seen_recent:
             continue
         seen_recent.add(line)
 
-        lower = line.lower()
+        # Deduplicate container lifecycle events (started, stopped, removed, etc.)
+        # Docker often emits the same event to both stdout and stderr
+        container_event_match = None
+        for prefix in ("container ", "✔ container ", "✗ container "):
+            if lower.startswith(prefix):
+                container_event_match = line
+                break
+        if container_event_match and container_event_match in seen_container_events:
+            continue
+        if container_event_match:
+            seen_container_events.add(container_event_match)
+
         if any(tok in lower for tok in ("error", "failed", "unhealthy", "cannot ", "conflict")):
             result.append(f"[{COLOR_ERROR}]  ✗ {escape(line)}[/]")
         elif any(tok in lower for tok in ("started", "running", "healthy", "created", "built")):
@@ -911,47 +925,52 @@ def format_docker_compose_output(raw_output: str) -> list[str]:
 
 def format_nginx_audit_lines(raw_output: str) -> list[str]:
     """Format Nginx audit_log output into scannable, color-coded traffic rows."""
-    cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
-    lines: list[str] = []
-    for raw_line in cleaned.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
+    try:
+        cleaned = _ANSI_ESCAPE_RE.sub("", raw_output)
+        lines: list[str] = []
+        for raw_line in cleaned.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
 
-        match = _AUDIT_LOG_RE.search(line)
-        if match:
-            ts_raw = match.group("ts")
-            time_part = ts_raw.split(":", 1)[1].split()[0] if ":" in ts_raw else ts_raw
-            status = int(match.group("status"))
-            status_color = _http_status_color(status)
-            method = match.group("method")
-            path = match.group("path")
-            ip = match.group("ip")
-            rt = match.group("rt")
-            ssl_raw = match.group("ssl")
-            ssl_proto = ssl_raw.split("/")[0] if ssl_raw and ssl_raw != "-/-" else "HTTP"
-            country = match.group("country")
-            country_tag = f"  [dim {COLOR_SECONDARY}]geo={escape(country)}[/]" if country else ""
+            match = _AUDIT_LOG_RE.search(line)
+            if match:
+                ts_raw = match.group("ts")
+                time_part = ts_raw.split(":", 1)[1].split()[0] if ":" in ts_raw else ts_raw
+                status = int(match.group("status"))
+                status_color = _http_status_color(status)
+                method = match.group("method")
+                path = match.group("path")
+                ip = match.group("ip")
+                rt = match.group("rt")
+                ssl_raw = match.group("ssl")
+                ssl_proto = ssl_raw.split("/")[0] if ssl_raw and ssl_raw != "-/-" else "HTTP"
+                country = match.group("country")
+                country_tag = f"  [dim {COLOR_SECONDARY}]geo={escape(country)}[/]" if country else ""
 
-            lines.append(
-                f"[dim {COLOR_DIM}]{escape(time_part)}[/] "
-                f"[bold {status_color}][{status}][/] "
-                f"[bold {COLOR_INFO}]{escape(method):<4}[/] "
-                f"[{COLOR_PRIMARY}]{escape(path)}[/]  "
-                f"[dim {COLOR_MUTED}]{escape(ip)} • {escape(ssl_proto)} • {escape(rt)}s[/]"
-                f"{country_tag}"
-            )
-            continue
+                lines.append(
+                    f"[dim {COLOR_DIM}]{escape(time_part)}[/] "
+                    f"[bold {status_color}][{status}][/] "
+                    f"[bold {COLOR_INFO}]{escape(method):<4}[/] "
+                    f"[{COLOR_PRIMARY}]{escape(path)}[/]  "
+                    f"[dim {COLOR_MUTED}]{escape(ip)} • {escape(ssl_proto)} • {escape(rt)}s[/]"
+                    f"{country_tag}"
+                )
+                continue
 
-        lower = line.lower()
-        if "[error]" in lower or "[emerg]" in lower or "[crit]" in lower:
-            lines.append(f"[{COLOR_ERROR}]{escape(line)}[/]")
-        elif "[warn]" in lower:
-            lines.append(f"[{COLOR_WARNING}]{escape(line)}[/]")
-        else:
-            lines.append(f"[dim {COLOR_MUTED}]{escape(line)}[/]")
+            lower = line.lower()
+            if "[error]" in lower or "[emerg]" in lower or "[crit]" in lower:
+                lines.append(f"[{COLOR_ERROR}]{escape(line)}[/]")
+            elif "[warn]" in lower:
+                lines.append(f"[{COLOR_WARNING}]{escape(line)}[/]")
+            else:
+                lines.append(f"[dim {COLOR_MUTED}]{escape(line)}[/]")
 
-    return lines or [f"[dim {COLOR_MUTED}]Sin registros de auditoría recientes.[/]"]
+        return lines or [f"[dim {COLOR_MUTED}]Sin registros de auditoría recientes.[/]"]
+    except Exception as err:
+        return [
+            f"[{COLOR_ERROR}]✗ Error formateando logs de auditoría: {escape(str(err))}[/]"
+        ]
 
 
 def format_command_help(header: str, commands: list[tuple[str, str]]) -> list[str]:

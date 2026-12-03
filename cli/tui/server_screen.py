@@ -40,7 +40,7 @@ SERVER_CARDS: list[tuple[str, str, str, str]] = [
     ("3", "DETENER STACK", "docker compose down", "action_stop_stack"),
     ("4", "CONTENEDORES", "Estado y salud del stack", "action_view_containers"),
     ("5", "LOGS AUDITORÍA", "Tráfico Nginx, TLS y códigos HTTP", "action_view_audit"),
-    ("6", "SUITE DE TESTS", "7 pruebas paso a paso (red, API y seguridad)", "action_run_tests"),
+    ("6", "SUITE DE TESTS", "7 pruebas paso a paso", "action_run_tests"),
 ]
 
 
@@ -543,7 +543,7 @@ class ServerScreen(BaseTUIScreen):
     ) -> None:
         """Ensure a smooth loading beat, then reveal the step output in order."""
         elapsed = time.perf_counter() - self._step_started_at
-        remaining = 0.35 - elapsed
+        remaining = 1 - elapsed
         if remaining > 0 and not self._cancel_event.is_set():
             self._cancel_event.wait(timeout=remaining)
 
