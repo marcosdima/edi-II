@@ -125,7 +125,7 @@ class AIScreen(BaseTUIScreen):
             status.update(" [Esc] Volver  •  Listo")
         elif res.status_code == 429:
             log.write(format_system_event("HTTP 429: Límite de tasa excedido en Nginx."))
-            status.update(" [!] Rate limited (429).")
+            status.update(" [!] Límite de tasa excedido (429).")
         else:
             log.write(format_system_event(f"Error {res.status_code}: {escape(res.text)}"))
             status.update(" [!] Error en la consulta.")
@@ -190,7 +190,7 @@ class AIScreen(BaseTUIScreen):
         # Regular AI Query (non-blocking worker)
         log.write(f"\n[bold {COLOR_PRIMARY}]>>> {escape(text)}[/]")
         status = self.query_one("#ai_status", Label)
-        status.update(" [•] Querying upstream AI model through Reverse Proxy...")
+        status.update(" [•] Consultando modelo de IA a través del Reverse Proxy...")
 
         payload: dict[str, Any] = {
             "prompt": text,

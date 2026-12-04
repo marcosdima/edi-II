@@ -88,7 +88,9 @@ class ChatScreen(BaseTUIScreen):
         app_user = getattr(self.app, "current_user", None)
         if app_user:
             self.current_user = str(app_user)
-            self.query_one("#chat_user_meta", Label).update(f"user: {self.current_user}  |  https")
+            self.query_one("#chat_user_meta", Label).update(
+                f"usuario: {self.current_user}  |  https"
+            )
 
         self.action_refresh()
         self._ws_worker = self.listen_websocket()
@@ -171,12 +173,12 @@ class ChatScreen(BaseTUIScreen):
         status = self.query_one("#status_bar", Label)
 
         if not res or res.status_code != 200:
-            status.update(" [!] Unable to reach server. Press Ctrl+R to retry.")
+            status.update(" [!] No se pudo contactar al servidor. Presioná Ctrl+R para reintentar.")
             return
 
         data = self.client.safe_json(res)
         if not data:
-            status.update(" [!] Invalid response from server.")
+            status.update(" [!] Respuesta inválida del servidor.")
             return
 
         messages = data.get("messages", [])
@@ -201,7 +203,7 @@ class ChatScreen(BaseTUIScreen):
                 new_count += 1
 
         status.update(
-            f" [Ctrl+R] Refreshed ({new_count} new)  •  [Esc] Back to Inbox  •  Type /help for directives"
+            f" [Ctrl+R] Actualizado ({new_count} nuevo(s))  •  [Esc] Volver a la bandeja  •  Escribí /help para directivas"
         )
 
     def action_clear_log(self) -> None:

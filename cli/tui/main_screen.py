@@ -180,7 +180,7 @@ class MainScreen(BaseTUIScreen):
         self.query_one("#main_copy_bar", CopyCommandBar).clear_command()
         self.query_one("#main_step_loader", TestStepLoader).start_step(idx, total, name)
         self._ui_set_badge(f"TEST {idx}/{total}...", COLOR_INFO)
-        self._ui_set_status(f" [•] Running test {idx}/{total}: {name}...")
+        self._ui_set_status(f" [•] Ejecutando test {idx}/{total}: {name}...")
 
     def _ui_step_finish(self, passed: bool) -> None:
         if self.is_mounted:

@@ -246,7 +246,7 @@ class InboxScreen(BaseTUIScreen):
         app_user = getattr(self.app, "current_user", None)
         if app_user:
             self.current_user = str(app_user)
-            self.query_one("#inbox_user_meta", Label).update(f"user: {self.current_user}")
+            self.query_one("#inbox_user_meta", Label).update(f"usuario: {self.current_user}")
 
     def _ensure_user(self, username: str) -> None:
         self.api_post(
@@ -271,7 +271,10 @@ class InboxScreen(BaseTUIScreen):
         grid = self.query_one("#conversations_grid", Grid)
         grid.remove_children()
         grid.mount(
-            Static(f"[dim {COLOR_MUTED}]Unable to reach Reverse Proxy.[/]", classes="conv-card")
+            Static(
+                f"[dim {COLOR_MUTED}]No se pudo conectar con el Reverse Proxy.[/]",
+                classes="conv-card",
+            )
         )
 
     def _apply_conversations(self, conversations: list[dict[str, Any]]) -> None:
@@ -461,7 +464,7 @@ class InboxScreen(BaseTUIScreen):
             self.current_user = new_user
             app_state: Any = self.app
             app_state.current_user = self.current_user
-            self.query_one("#inbox_user_meta", Label).update(f"user: {self.current_user}")
+            self.query_one("#inbox_user_meta", Label).update(f"usuario: {self.current_user}")
             self.current_page = 0
             self.action_refresh()
             status_msg = self.client.safe_json(res).get("status", "registered")
@@ -550,7 +553,7 @@ class InboxScreen(BaseTUIScreen):
             self.current_user = parts[1].lower()
             app_state: Any = self.app
             app_state.current_user = self.current_user
-            self.query_one("#inbox_user_meta", Label).update(f"user: {self.current_user}")
+            self.query_one("#inbox_user_meta", Label).update(f"usuario: {self.current_user}")
             self.current_page = 0
             self.action_refresh()
             log.write(

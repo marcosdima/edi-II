@@ -256,7 +256,7 @@ class ClientConnectScreen(BaseTUIScreen):
                 with Horizontal(classes="connect-row"):
                     with Vertical(classes="connect-col-wide"):
                         yield Label(
-                            "ID ngrok — 5 partes (sin guiones)"
+                            "Subdominio ngrok (partes sin guiones)"
                             if is_ngrok
                             else "URL / Host del servidor",
                             id="conn_url_label",
@@ -355,7 +355,7 @@ class ClientConnectScreen(BaseTUIScreen):
         current_val = url_input.value.strip()
 
         if mode == "ngrok":
-            url_label.update("ID ngrok — 5 partes (sin guiones)")
+            url_label.update("Subdominio ngrok (partes sin guiones)")
             url_input.display = False
             parts_row.display = True
             domain_col.display = True
@@ -412,11 +412,11 @@ class ClientConnectScreen(BaseTUIScreen):
         raw_url = self.query_one("#conn_url", Input).value.strip()
         if not raw_url:
             hint = "ingresá ID de ngrok" if self._selected_mode() == "ngrok" else "ingresá URL/host"
-            self.query_one("#conn_preview", Label).update(f"Target: ({hint})")
+            self.query_one("#conn_preview", Label).update(f"Destino: ({hint})")
             return
         cfg, _ = self._build_config_from_form()
         self.query_one("#conn_preview", Label).update(
-            f"Target: {cfg.full_https_url}/api/...  (País: {cfg.country_code})"
+            f"Destino: {cfg.full_https_url}/api/...  (País: {cfg.country_code})"
         )
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -651,7 +651,7 @@ class ClientScreen(BaseTUIScreen):
     def compose(self) -> ComposeResult:
         yield self.compose_header(
             f"GATEWAY • {self.config.full_https_url}",
-            f"user: {self.current_user}",
+            f"usuario: {self.current_user}",
             meta_id="client_user_meta",
         )
         yield Static(
@@ -718,7 +718,7 @@ class ClientScreen(BaseTUIScreen):
         app_user = getattr(self.app, "current_user", None)
         if app_user:
             self.current_user = str(app_user)
-            self.query_one("#client_user_meta", Label).update(f"user: {self.current_user}")
+            self.query_one("#client_user_meta", Label).update(f"usuario: {self.current_user}")
         self.query_one(Input).focus()
 
     def action_clear_log(self) -> None:
