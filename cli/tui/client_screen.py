@@ -337,8 +337,8 @@ class ClientConnectScreen(BaseTUIScreen):
     @work(thread=True)
     def _connect_worker(self, cfg: ProxyConfig, username: str) -> None:
         client = ProxyClient(cfg)
-        health_res = client.get("/api/chat/health", timeout=6)
-        if health_res is None:
+        gateway_res = client.get("/", timeout=6)
+        if gateway_res is None:
             self.app.call_from_thread(
                 self._on_connect_result,
                 False,
@@ -348,11 +348,11 @@ class ClientConnectScreen(BaseTUIScreen):
                 f"No se pudo conectar a {cfg.full_https_url}. Verificá la URL, el path/puerto y que el servidor esté levantado.",
             )
             return
-        if health_res.status_code != 200:
+        if gateway_res.status_code != 200:
             err_title, err_detail = ProxyClient.describe_error(
-                health_res, context=f"{cfg.full_https_url}/api/chat/health"
+                gateway_res, context=f"{cfg.full_https_url}/"
             )
-            if health_res.status_code == 403 and cfg.country_code:
+            if gateway_res.status_code == 403 and cfg.country_code:
                 err_detail = f"{err_detail}\nCabecera enviada: X-Country-Code: {cfg.country_code}"
             self.app.call_from_thread(
                 self._on_connect_result,
@@ -361,23 +361,6 @@ class ClientConnectScreen(BaseTUIScreen):
                 username,
                 err_title,
                 err_detail,
-            )
-            return
-
-        reg_res = client.post(
-            "/api/chat/auth/register",
-            {"username": username, "display_name": username.capitalize()},
-            timeout=6,
-        )
-        if reg_res is None or reg_res.status_code not in (200, 201):
-            code = reg_res.status_code if reg_res is not None else "sin respuesta"
-            self.app.call_from_thread(
-                self._on_connect_result,
-                False,
-                cfg,
-                username,
-                "Error de registro",
-                f"No se pudo validar o registrar el usuario '{username}' (HTTP {code}).",
             )
             return
 

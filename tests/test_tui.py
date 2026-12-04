@@ -633,8 +633,9 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch):
                 assert app.screen.current_user == "lucas"
 
                 called_urls = [c.args[0] for c in mock_get.call_args_list]
-                assert "https://proxy.example.com:8443/edi2/api/chat/health" in called_urls
+                assert "https://proxy.example.com:8443/edi2/" in called_urls
                 assert mock_get.call_args_list[0].kwargs["headers"]["X-Country-Code"] == "US"
+                mock_post.assert_not_called()
 
     asyncio.run(_test())
 
