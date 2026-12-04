@@ -1,6 +1,8 @@
 """Dedicated Client connection screen and connected Client workspace."""
 
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from rich.markup import escape
@@ -27,6 +29,7 @@ from .theme import (
 )
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+LAST_CONNECT_FILE = Path.home() / ".config" / "edi2-proxy" / "last_connection.json"
 
 COUNTRY_OPTIONS: list[tuple[str, str]] = [
     ("AR — Argentina", "AR"),
@@ -91,6 +94,43 @@ def _default_local_config() -> ProxyConfig:
     return build_proxy_config_from_inputs(_local_default_url(), "/", "AR")
 
 
+def load_last_connection() -> dict[str, str]:
+    """Load the last used client connection form values from disk."""
+    try:
+        if not LAST_CONNECT_FILE.is_file():
+            return {}
+        data = json.loads(LAST_CONNECT_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in data.items()
+            if k in ("mode", "url", "path", "user", "country") and isinstance(v, str)
+        }
+    except (OSError, ValueError):
+        return {}
+
+
+def save_last_connection(*, mode: str, url: str, path: str, user: str, country: str) -> None:
+    """Persist the last used client connection form values to disk."""
+    if not url.strip():
+        return
+    try:
+        LAST_CONNECT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "mode": mode,
+            "url": url.strip(),
+            "path": path.strip() or "/",
+            "user": user.strip().lower(),
+            "country": country.strip().upper() or "AR",
+        }
+        LAST_CONNECT_FILE.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
+
+
 CLIENT_CARDS: list[tuple[str, str, str, str]] = [
     ("1", "SALAS DE CHAT", "Mensajería en tiempo real (WSS)", "action_open_chat"),
     ("2", "ASISTENTE IA", "Consultas LLM vía proxy reverso", "action_open_ai"),
@@ -112,19 +152,40 @@ class ClientConnectScreen(BaseTUIScreen):
     ]
 
     def __init__(self, config: ProxyConfig | None = None) -> None:
-        super().__init__(config=config or _default_local_config())
+        self._saved_form: dict[str, str] = {} if config is not None else load_last_connection()
+        initial_cfg = config
+        if initial_cfg is None:
+            saved_url = self._saved_form.get("url", "").strip()
+            saved_mode = self._saved_form.get("mode", "localhost")
+            if saved_url:
+                resolved = resolve_server_url(saved_url, saved_mode)
+                initial_cfg = build_proxy_config_from_inputs(
+                    resolved,
+                    self._saved_form.get("path", "/"),
+                    self._saved_form.get("country", "AR"),
+                )
+            else:
+                initial_cfg = _default_local_config()
+        super().__init__(config=initial_cfg)
         self._connecting = False
 
     def compose(self) -> ComposeResult:
-        app_user = str(getattr(self.app, "current_user", "marcos") or "marcos")
-        default_path = self.config.base_path or "/"
-        default_country = (
-            self.config.country_code
-            if self.config.country_code in {code for _, code in COUNTRY_OPTIONS}
-            else "AR"
+        app_user = str(
+            self._saved_form.get("user") or getattr(self.app, "current_user", "marcos") or "marcos"
         )
-        default_mode = _infer_connection_mode(self.config.https_url)
-        default_url_value = self.config.https_url
+        default_path = self._saved_form.get("path") or self.config.base_path or "/"
+        raw_country = self._saved_form.get("country") or self.config.country_code
+        default_country = (
+            raw_country if raw_country in {code for _, code in COUNTRY_OPTIONS} else "AR"
+        )
+        valid_modes = {val for _, val in CONNECTION_MODE_OPTIONS}
+        saved_mode = self._saved_form.get("mode", "")
+        default_mode = (
+            saved_mode
+            if saved_mode in valid_modes
+            else _infer_connection_mode(self.config.https_url)
+        )
+        default_url_value = self._saved_form.get("url") or self.config.https_url
         if default_mode in ("ngrok_dev", "ngrok_app"):
             for sfx in (".ngrok-free.dev", ".ngrok-free.app"):
                 if sfx in default_url_value:
@@ -294,7 +355,31 @@ class ClientConnectScreen(BaseTUIScreen):
         elif event.button.id == "btn_conn_back":
             self.action_go_back()
 
+    def _save_current_form(self) -> None:
+        if not self.is_mounted:
+            return
+        try:
+            mode = self._selected_mode()
+            raw_url = self.query_one("#conn_url", Input).value.strip()
+            base_path = self.query_one("#conn_path", Input).value.strip()
+            username = self.query_one("#conn_user", Input).value.strip().lower()
+            country_val = self.query_one("#conn_country", Select).value
+            country = str(country_val).strip().upper() if isinstance(country_val, str) else "AR"
+            save_last_connection(
+                mode=mode,
+                url=raw_url,
+                path=base_path,
+                user=username,
+                country=country,
+            )
+        except Exception:
+            pass
+
+    def on_unmount(self) -> None:
+        self._save_current_form()
+
     def action_go_back(self) -> None:
+        self._save_current_form()
         if len(self.app.screen_stack) > 1:
             self.app.pop_screen()
         else:
@@ -328,6 +413,7 @@ class ClientConnectScreen(BaseTUIScreen):
             self.query_one("#conn_user", Input).focus()
             return
 
+        self._save_current_form()
         cfg, username = self._build_config_from_form()
         self._connecting = True
         status.update(f"Conectando a {cfg.full_https_url}...")

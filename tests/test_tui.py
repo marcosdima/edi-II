@@ -573,10 +573,11 @@ def test_role_select_only_two_buttons_and_server_flow():
     asyncio.run(_test())
 
 
-def test_client_connect_with_path_and_client_screen_flow(monkeypatch):
+def test_client_connect_with_path_and_client_screen_flow(monkeypatch, tmp_path):
     """Verify ClientConnectScreen local defaults, country selector, custom path, and ClientScreen."""
     from textual.widgets import Select
 
+    monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", tmp_path / "last.json")
     monkeypatch.setenv("PROXY_HOST", "https://remote-should-not-override-local.example.com")
     monkeypatch.delenv("PROXY_HTTPS_PORT", raising=False)
 
@@ -640,11 +641,14 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch):
     asyncio.run(_test())
 
 
-def test_client_connect_localhost_and_ngrok_mode_selector():
-    """Verify ClientConnectScreen mode selector expands bare ngrok IDs into full HTTPS URLs."""
+def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path):
+    """Verify ClientConnectScreen mode selector expands bare ngrok IDs and persists last path."""
     from textual.widgets import Label, Select
 
     from cli.tui.client_screen import resolve_server_url
+
+    last_file = tmp_path / "last_connection.json"
+    monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", last_file)
 
     assert resolve_server_url("abc123", "ngrok_dev") == "https://abc123.ngrok-free.dev"
     assert resolve_server_url("abc123", "ngrok_app") == "https://abc123.ngrok-free.app"
@@ -679,15 +683,28 @@ def test_client_connect_localhost_and_ngrok_mode_selector():
             mode_select.value = "ngrok_app"
             await pilot.pause()
             assert "https://demo99.ngrok-free.app/api/..." in str(preview.content)
+            screen.query_one("#conn_path", Input).value = "/proxy"
+            await pilot.press("escape")
+            await pilot.pause()
+
+        # Reopening ClientConnectScreen restores the saved ngrok ID, mode, and path
+        reopened = ClientConnectScreen()
+        app2 = ProxyApp(initial_screen=reopened)
+        async with app2.run_test(size=(90, 28)):
+            assert reopened.query_one("#conn_mode", Select).value == "ngrok_app"
+            assert reopened.query_one("#conn_url", Input).value == "demo99"
+            assert reopened.query_one("#conn_path", Input).value == "/proxy"
 
     asyncio.run(_test())
 
 
-def test_client_connect_error_shows_expandable_toast():
+def test_client_connect_error_shows_expandable_toast(monkeypatch, tmp_path):
     """Verify connection errors render a collapsed toast that expands on click to show the body."""
     from textual.widgets import Static
 
     from cli.tui.toast import ExpandableToast
+
+    monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", tmp_path / "last_err.json")
 
     async def _test():
         with patch("cli.client.requests.get") as mock_get:
