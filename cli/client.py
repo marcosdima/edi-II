@@ -35,6 +35,16 @@ class ProxyClient:
         except requests.RequestException:
             return None
 
+    def get_verified(
+        self,
+        endpoint: str,
+        timeout: int = 8,
+        headers: dict[str, str] | None = None,
+    ) -> requests.Response:
+        """Send a GET request with strict TLS verification, propagating transport errors."""
+        url = f"{self.config.full_https_url}{endpoint}"
+        return requests.get(url, headers=self._merge_headers(headers), verify=True, timeout=timeout)
+
     def head(
         self,
         endpoint: str,

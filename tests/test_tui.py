@@ -1,6 +1,7 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import requests
 from textual.app import App
 from textual.widgets import Input
 
@@ -649,6 +650,35 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch, tmp_path):
                 assert "https://proxy.example.com:8443/" in called_urls
                 assert mock_get.call_args_list[0].kwargs["headers"]["X-Country-Code"] == "US"
                 mock_post.assert_not_called()
+
+    asyncio.run(_test())
+
+
+def test_client_tls_verification_action_reports_untrusted_certificate():
+    from textual.widgets import RichLog
+
+    from cli.config import build_proxy_config_from_inputs
+
+    async def _test():
+        with patch(
+            "cli.client.requests.get",
+            side_effect=requests.exceptions.SSLError(
+                "CERTIFICATE_VERIFY_FAILED: self-signed certificate"
+            ),
+        ) as mock_get:
+            screen = ClientScreen(config=build_proxy_config_from_inputs("https://localhost"))
+            app = ProxyApp(initial_screen=screen)
+            async with app.run_test(size=(120, 40)) as pilot:
+                await pilot.click("#client_card_5")
+                await pilot.pause()
+                await pilot.pause()
+
+                mock_get.assert_called_once()
+                assert mock_get.call_args.kwargs["verify"] is True
+                rendered = "\n".join(strip.text for strip in screen.query_one(RichLog).lines)
+                assert "certificado no verificado" in rendered
+                assert "Certificado rechazado por la validación TLS" in rendered
+                assert "self-signed certificate" in rendered
 
     asyncio.run(_test())
 

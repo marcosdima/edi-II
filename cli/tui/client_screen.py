@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import requests
 from rich.markup import escape
 from textual import events, work
 from textual.app import ComposeResult
@@ -225,6 +226,7 @@ CLIENT_CARDS: list[tuple[str, str, str, str]] = [
         "action_check_connection",
     ),
     ("4", "DESCONECTAR", "Cambiar ruta, servidor o usuario", "action_disconnect"),
+    ("5", "VERIFICAR TLS", "Probar validación estricta del certificado", "action_verify_tls"),
 ]
 
 
@@ -849,6 +851,11 @@ class ClientScreen(BaseTUIScreen):
         CommandSpec(
             "/disconnect", "Desconectar y editar servidor (o 4)", aliases=("4", "disconnect")
         ),
+        CommandSpec(
+            "/tls",
+            "Probar la validación estricta del certificado TLS (o 5)",
+            aliases=("5", "tls", "verify-tls"),
+        ),
         CommandSpec("/clear", "Limpiar consola de salida", aliases=("clear", "cls")),
         CommandSpec("/back", "Volver a la pantalla de conexión", aliases=("back", "exit", "quit")),
     ]
@@ -858,6 +865,7 @@ class ClientScreen(BaseTUIScreen):
         Binding("2", "open_ai", "AI", show=False),
         Binding("3", "check_connection", "Info", show=False),
         Binding("4", "disconnect", "Disconnect", show=False),
+        Binding("5", "verify_tls", "TLS", show=False),
         Binding("ctrl+l", "clear_log", "Clear", show=False),
         Binding("escape", "disconnect", "Disconnect", show=False),
     ]
@@ -881,7 +889,13 @@ class ClientScreen(BaseTUIScreen):
         with Horizontal(id="main_workspace"):
             with Vertical(id="main_menu_list"):
                 for shortcut, title, desc, action_name in CLIENT_CARDS:
-                    yield MenuCard(shortcut, title, desc, action_name)
+                    yield MenuCard(
+                        shortcut,
+                        title,
+                        desc,
+                        action_name,
+                        id=f"client_card_{shortcut}",
+                    )
             with Vertical(id="main_output_container"):
                 with Horizontal(classes="log-panel-header"):
                     yield Label("CONSOLA DE CONEXIÓN", classes="log-panel-title")
@@ -900,9 +914,9 @@ class ClientScreen(BaseTUIScreen):
                     auto_scroll=True,
                 )
         yield self.compose_bottom_panel(
-            placeholder="Seleccioná [1-4], clickeá una tarjeta o escribí /chat, /ai, /info, /disconnect...",
-            status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4 / Esc] Desconectar",
-            compact_status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4/Esc] Salir",
+            placeholder="Seleccioná [1-5], clickeá una tarjeta o escribí /chat, /ai, /info, /tls...",
+            status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4] Desconectar  •  [5] Verificar TLS",
+            compact_status_text=" [1] Chat  •  [2] AI  •  [3] Info  •  [4] Salir  •  [5] TLS",
             input_id="client_input",
             status_id="client_status",
         )
@@ -926,12 +940,17 @@ class ClientScreen(BaseTUIScreen):
         super().on_mount()
         self.query_one(Input).focus()
         log = self.query_one(RichLog)
-        log.write(format_status_ok(f"Conectado a {self.config.full_https_url}"))
+        log.write(
+            format_status_ok(
+                f"Conectado a {self.config.full_https_url} (certificado no verificado)"
+            )
+        )
         log.write(
             f"[{COLOR_FOREGROUND}]Usuario: {escape(self.current_user)}  •  "
             f"WSS: {escape(self.config.wss_url)}{escape(self.config.base_path)}  •  "
             f"Country: {escape(self.config.country_code or 'default')}[/]"
         )
+        log.write(format_system_event("Usá [5] VERIFICAR TLS para probar la validación estricta."))
 
     def on_screen_resume(self) -> None:
         app_user = getattr(self.app, "current_user", None)
@@ -954,6 +973,53 @@ class ClientScreen(BaseTUIScreen):
             self.app.pop_screen()
         else:
             self.app.exit()
+
+    @work(thread=True)
+    def action_verify_tls(self) -> None:
+        log = self.query_one(RichLog)
+        status = self.query_one("#client_status", Label)
+        self.app.call_from_thread(
+            status.update, " [•] Probando certificado con validación TLS estricta..."
+        )
+        self.app.call_from_thread(
+            log.write, format_section_header("Validación estricta del certificado TLS")
+        )
+
+        try:
+            response = ProxyClient(self.config).get_verified("/", timeout=6)
+        except requests.exceptions.SSLError as exc:
+            is_certificate_error = "CERTIFICATE_VERIFY_FAILED" in str(exc).upper()
+            error_title = (
+                "Certificado rechazado por la validación TLS"
+                if is_certificate_error
+                else "Error durante la negociación TLS"
+            )
+            self.app.call_from_thread(
+                log.write,
+                format_status_err(f"{error_title}: {exc}"),
+            )
+            status_message = (
+                " Validación TLS rechazada."
+                if is_certificate_error
+                else " Error en la negociación TLS."
+            )
+            self.app.call_from_thread(status.update, status_message)
+            return
+        except requests.RequestException as exc:
+            self.app.call_from_thread(
+                log.write,
+                format_status_err(f"No se pudo completar la prueba TLS: {exc}"),
+            )
+            self.app.call_from_thread(status.update, " Error al probar la conexión TLS.")
+            return
+
+        self.app.call_from_thread(
+            log.write,
+            format_status_ok(
+                f"Certificado TLS verificado; el servidor respondió HTTP {response.status_code}."
+            ),
+        )
+        self.app.call_from_thread(status.update, " Certificado TLS verificado.")
 
     @work(thread=True)
     def action_check_connection(self) -> None:
@@ -1022,9 +1088,11 @@ class ClientScreen(BaseTUIScreen):
             self.action_check_connection()
         elif cmd in ("4", "disconnect", "back", "exit", "quit", "q"):
             self.action_disconnect()
+        elif cmd in ("5", "tls", "verify-tls"):
+            self.action_verify_tls()
         else:
             self.query_one(RichLog).write(
                 format_system_event(
-                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o seleccioná [1-4]."
+                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o seleccioná [1-5]."
                 )
             )

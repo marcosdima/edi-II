@@ -81,7 +81,7 @@ Para validar el nombre, los clientes actuales usan `Subject Alternative Name` (S
 - **Emitido por CA vs. autofirmado:**
   - Un certificado **emitido por una CA confiable** permite autenticación confiable sin advertencias.
   - Un certificado **autofirmado** está firmado con su propia clave privada. **Permite cifrar la comunicación, pero no proporciona autenticación confiable por defecto**, ya que cualquier tercero podría generar uno similar para el mismo nombre.
-- **Aplicación en el proyecto:** durante el build de `nginx/Dockerfile` (y en el entrypoint `/docker-entrypoint.d/00-generate-certs.sh`) se genera un certificado autofirmado para `localhost` y `127.0.0.1`. Por eso `cli/client.py` usa `verify=False` en `requests` en este entorno académico. En producción se reemplazaría por certificados de una CA (por ejemplo, mediante ACME / Let's Encrypt).
+- **Aplicación en el proyecto:** durante el build de `nginx/Dockerfile` (y en el entrypoint `/docker-entrypoint.d/00-generate-certs.sh`) se genera un certificado autofirmado para `localhost` y `127.0.0.1`. Por eso `cli/client.py` usa `verify=False` en `requests` en este entorno académico. La pantalla del cliente ofrece **VERIFICAR TLS** para repetir una solicitud con validación estricta y mostrar el rechazo del certificado no confiable. En producción se reemplazaría por certificados de una CA (por ejemplo, mediante ACME / Let's Encrypt).
 - **Ejemplo (`nginx/generate_certs.sh`):**
   ```bash
   openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
