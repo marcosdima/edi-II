@@ -522,13 +522,21 @@ class ServerScreen(BaseTUIScreen):
             else:
                 self._safe_ui(
                     self._ui_write_log,
-                    format_status_err(f"No se pudo abrir el túnel ngrok: {detail}"),
+                    format_status_err(f"No se pudo abrir el túnel ngrok: {escape(detail)}"),
                 )
+                lower_detail = detail.lower()
                 if (
-                    "authtoken" in detail.lower()
-                    or "4018" in detail
-                    or "err_ngrok" in detail.lower()
+                    "err_ngrok_320" in lower_detail
+                    or "reserved for another account" in lower_detail
                 ):
+                    self._safe_ui(
+                        self._ui_write_log,
+                        format_system_event(
+                            "El dominio NGROK_DOMAIN en .env no pertenece a la cuenta del authtoken actual. "
+                            "Verificá tus dominios en https://dashboard.ngrok.com/domains o cambiá el authtoken."
+                        ),
+                    )
+                elif "authtoken" in lower_detail or "4018" in detail or "err_ngrok" in lower_detail:
                     self._safe_ui(
                         self._ui_write_log,
                         format_system_event(

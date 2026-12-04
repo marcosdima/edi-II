@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import requests
+from dotenv import find_dotenv, load_dotenv
 
 
 def _extract_ngrok_url_from_api(timeout: float = 1.0) -> str:
@@ -98,22 +99,27 @@ class NgrokTunnelManager:
         try:
             data = json.loads(line)
         except ValueError:
-            lower = line.lower()
+            cleaned = line.removeprefix("ERROR:").strip()
+            if not cleaned:
+                return "", "", ""
+            lower = cleaned.lower()
             if "err_ngrok" in lower or "error" in lower or "failed" in lower:
-                return "", line, "error"
+                return "", " ".join(cleaned.split()), "text_error"
             return "", "", ""
 
         if not isinstance(data, dict):
             return "", "", ""
 
         lvl = str(data.get("lvl") or "").lower()
-        msg = str(data.get("msg") or "")
-        err = str(data.get("err") or "")
+        msg = " ".join(str(data.get("msg") or "").split())
+        err = " ".join(str(data.get("err") or "").split())
         url = str(data.get("url") or "")
 
         if url.startswith("https://"):
             return url, "", lvl
         if err or lvl in ("eror", "error", "crit") or "failed" in msg.lower():
+            if err == "reconnecting session closed":
+                return "", "", lvl
             detail = f"{msg}: {err}".strip(": ") if err else msg
             return "", detail or line, "error"
         return "", "", lvl
@@ -141,19 +147,27 @@ class NgrokTunnelManager:
                 pids.append(pid)
         return pids
 
-    def cleanup_orphans(self) -> None:
-        """Terminate any stray ngrok agents left over from previous runs."""
-        for pid in self._find_managed_pids():
+    def cleanup_orphans(self) -> list[int]:
+        """Terminate any stray ngrok agents left over from previous runs.
+
+        Returns any managed PIDs that could not be terminated (e.g. due to permissions).
+        """
+        pids = self._find_managed_pids()
+        if not pids:
+            return []
+        for pid in pids:
             try:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
         time.sleep(0.1)
-        for pid in self._find_managed_pids():
+        remaining = self._find_managed_pids()
+        for pid in remaining:
             try:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
+        return self._find_managed_pids()
 
     def start(self, target_url: str, timeout: float = 12.0) -> tuple[bool, str, str]:
         """Start ngrok pointing at target_url and wait for its public HTTPS URL."""
@@ -166,10 +180,33 @@ class NgrokTunnelManager:
             return False, "", "No se encontró 'ngrok' instalado en el sistema."
 
         self.stop()
-        self.cleanup_orphans()
+        remaining_pids = self.cleanup_orphans()
+        existing_api_url = _extract_ngrok_url_from_api(timeout=0.3)
+        if existing_api_url:
+            pids_text = ", ".join(str(pid) for pid in remaining_pids)
+            if pids_text:
+                return (
+                    False,
+                    "",
+                    f"Ya hay otro proceso ngrok activo ({existing_api_url}, PID {pids_text}) "
+                    "y no se pudo cerrar automáticamente por permisos del sistema (snap/AppArmor). "
+                    f"Cerralo desde una terminal del sistema con: kill {pids_text}",
+                )
+            return (
+                False,
+                "",
+                f"Ya hay otro túnel ngrok activo en 127.0.0.1:4040 ({existing_api_url}). "
+                "Cerralo antes de abrir uno nuevo.",
+            )
 
+        load_dotenv(find_dotenv(usecwd=True), override=False)
         cmd = [ngrok_bin, "http", target_url, "--log=stdout", "--log-format=json"]
         static_domain = os.getenv("NGROK_DOMAIN", "").strip()
+        expected_host = (
+            static_domain.removeprefix("https://").removeprefix("http://").split("/", 1)[0].lower()
+            if static_domain
+            else ""
+        )
         if static_domain:
             cmd.extend(["--url", static_domain])
 
@@ -220,18 +257,22 @@ class NgrokTunnelManager:
                 if item is None:
                     eof_seen = True
                 else:
-                    pub_url, err_detail, _ = self._parse_log_line(item)
+                    pub_url, err_detail, err_lvl = self._parse_log_line(item)
                     if pub_url:
                         with self._lock:
                             self._public_url = pub_url
                         return True, pub_url, "Túnel ngrok activo."
-                    if err_detail:
+                    if err_detail and (err_lvl != "text_error" or not last_error):
                         last_error = err_detail
             except queue.Empty:
                 pass
 
             api_url = _extract_ngrok_url_from_api(timeout=0.5)
-            if api_url and proc.poll() is None:
+            if (
+                api_url
+                and proc.poll() is None
+                and (not expected_host or expected_host in api_url.lower())
+            ):
                 with self._lock:
                     self._public_url = api_url
                 return True, api_url, "Túnel ngrok activo."

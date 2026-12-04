@@ -396,6 +396,26 @@ def test_ngrok_tunnel_manager_lifecycle():
         '{"lvl":"eror","msg":"failed to start tunnel","err":"ERR_NGROK_4018"}'
     )
     assert pub_e == "" and "ERR_NGROK_4018" in err_e
+    assert mgr._parse_log_line("ERROR:  ") == ("", "", "")
+
+    # Trailing blank ERROR: line must not overwrite ERR_NGROK_320 JSON error
+    fake_err_stdout = io.StringIO(
+        '{"lvl":"crit","msg":"command failed","err":"This domain is reserved for another account. ERR_NGROK_320"}\n'
+        "ERROR:  failed to start tunnel\n"
+        "ERROR:  \n"
+    )
+    mock_proc_err = MagicMock(stdout=fake_err_stdout)
+    mock_proc_err.poll.return_value = 1
+    with (
+        patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
+        patch.object(mgr, "cleanup_orphans", return_value=[]),
+        patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
+        patch("cli.tunnel.subprocess.Popen", return_value=mock_proc_err),
+    ):
+        ok, url, msg = mgr.start("https://localhost:443", timeout=2.0)
+        assert ok is False
+        assert url == ""
+        assert "ERR_NGROK_320" in msg
 
     # Successful start + clean stop with mocked Popen
     fake_stdout = io.StringIO(
@@ -439,3 +459,20 @@ def test_ngrok_tunnel_manager_lifecycle():
         popen_cmd = mock_popen.call_args.args[0]
         assert "--url" in popen_cmd and "edi2-demo.ngrok-free.app" in popen_cmd
         mgr.stop()
+
+    # Stale 4040 tunnel that could not be killed must fail clearly instead of hijacking old URL
+    with (
+        patch.object(mgr, "find_binary", return_value="/snap/bin/ngrok"),
+        patch.object(mgr, "cleanup_orphans", return_value=[61512]),
+        patch(
+            "cli.tunnel._extract_ngrok_url_from_api",
+            return_value="https://marrow-tidbit-underline.ngrok-free.dev",
+        ),
+        patch("cli.tunnel.subprocess.Popen") as mock_popen_stale,
+    ):
+        ok, url, msg = mgr.start("https://localhost:443", timeout=2.0)
+        assert ok is False
+        assert url == ""
+        assert "61512" in msg
+        assert "marrow-tidbit-underline.ngrok-free.dev" in msg
+        mock_popen_stale.assert_not_called()
