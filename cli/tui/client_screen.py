@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from rich.markup import escape
-from textual import work
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -47,9 +47,13 @@ COUNTRY_OPTIONS: list[tuple[str, str]] = [
 
 CONNECTION_MODE_OPTIONS: list[tuple[str, str]] = [
     ("Localhost (https://localhost)", "localhost"),
-    ("Ngrok (.ngrok-free.dev)", "ngrok_dev"),
-    ("Ngrok (.ngrok-free.app)", "ngrok_app"),
+    ("Ngrok (https://<id>.ngrok-free.*)", "ngrok"),
     ("URL personalizada", "custom"),
+]
+
+NGROK_DOMAIN_OPTIONS: list[tuple[str, str]] = [
+    (".ngrok-free.dev", "ngrok-free.dev"),
+    (".ngrok-free.app", "ngrok-free.app"),
 ]
 
 
@@ -66,16 +70,19 @@ def _local_default_url() -> str:
 def _infer_connection_mode(https_url: str) -> str:
     """Infer initial connection mode from a ProxyConfig URL."""
     lower = https_url.strip().lower()
-    if ".ngrok-free.app" in lower:
-        return "ngrok_app"
     if "ngrok" in lower:
-        return "ngrok_dev"
+        return "ngrok"
     if not lower or "localhost" in lower or "127.0.0.1" in lower:
         return "localhost"
     return "custom"
 
 
-def resolve_server_url(raw_url: str, mode: str) -> str:
+def _infer_ngrok_domain(https_url: str) -> str:
+    """Infer ngrok domain suffix from a ProxyConfig URL."""
+    return "ngrok-free.app" if ".ngrok-free.app" in https_url.lower() else "ngrok-free.dev"
+
+
+def resolve_server_url(raw_url: str, mode: str, ngrok_domain: str = "ngrok-free.dev") -> str:
     """Expand ngrok IDs/subdomains into full HTTPS URLs while keeping full URLs intact."""
     val = raw_url.strip()
     if not val or mode not in ("ngrok", "ngrok_dev", "ngrok_app"):
@@ -85,8 +92,28 @@ def resolve_server_url(raw_url: str, mode: str) -> str:
     cleaned = val.strip("/")
     if "." in cleaned:
         return f"https://{cleaned}"
-    suffix = "ngrok-free.app" if mode == "ngrok_app" else "ngrok-free.dev"
+    if mode == "ngrok_app":
+        suffix = "ngrok-free.app"
+    elif mode == "ngrok_dev":
+        suffix = "ngrok-free.dev"
+    else:
+        suffix = ngrok_domain.strip().lstrip(".") or "ngrok-free.dev"
     return f"https://{cleaned}.{suffix}"
+
+
+def split_ngrok_id(raw_value: str) -> list[str]:
+    """Split an ngrok subdomain or full URL into 5 segment strings."""
+    val = raw_value.strip()
+    if "://" in val:
+        val = val.split("://", 1)[1]
+    val = val.split("/", 1)[0]
+    for sfx in (".ngrok-free.dev", ".ngrok-free.app", ".ngrok.app", ".ngrok.dev", ".ngrok.io"):
+        if sfx in val.lower():
+            idx = val.lower().index(sfx)
+            val = val[:idx]
+            break
+    parts = [p.strip() for p in val.split("-") if p.strip()]
+    return (parts + ["", "", "", "", ""])[:5]
 
 
 def _default_local_config() -> ProxyConfig:
@@ -105,13 +132,15 @@ def load_last_connection() -> dict[str, str]:
         return {
             str(k): str(v)
             for k, v in data.items()
-            if k in ("mode", "url", "path", "user", "country") and isinstance(v, str)
+            if k in ("mode", "ngrok_domain", "url", "user", "country") and isinstance(v, str)
         }
     except (OSError, ValueError):
         return {}
 
 
-def save_last_connection(*, mode: str, url: str, path: str, user: str, country: str) -> None:
+def save_last_connection(
+    *, mode: str, ngrok_domain: str, url: str, user: str, country: str
+) -> None:
     """Persist the last used client connection form values to disk."""
     if not url.strip():
         return
@@ -119,8 +148,8 @@ def save_last_connection(*, mode: str, url: str, path: str, user: str, country: 
         LAST_CONNECT_FILE.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "mode": mode,
+            "ngrok_domain": ngrok_domain,
             "url": url.strip(),
-            "path": path.strip() or "/",
             "user": user.strip().lower(),
             "country": country.strip().upper() or "AR",
         }
@@ -157,36 +186,48 @@ class ClientConnectScreen(BaseTUIScreen):
         if initial_cfg is None:
             saved_url = self._saved_form.get("url", "").strip()
             saved_mode = self._saved_form.get("mode", "localhost")
+            if saved_mode in ("ngrok_dev", "ngrok_app"):
+                saved_mode = "ngrok"
+            saved_domain = self._saved_form.get("ngrok_domain", "ngrok-free.dev")
             if saved_url:
-                resolved = resolve_server_url(saved_url, saved_mode)
+                resolved = resolve_server_url(saved_url, saved_mode, saved_domain)
                 initial_cfg = build_proxy_config_from_inputs(
                     resolved,
-                    self._saved_form.get("path", "/"),
+                    "/",
                     self._saved_form.get("country", "AR"),
                 )
             else:
                 initial_cfg = _default_local_config()
         super().__init__(config=initial_cfg)
         self._connecting = False
+        self._syncing_ngrok = False
 
     def compose(self) -> ComposeResult:
         app_user = str(
             self._saved_form.get("user") or getattr(self.app, "current_user", "marcos") or "marcos"
         )
-        default_path = self._saved_form.get("path") or self.config.base_path or "/"
         raw_country = self._saved_form.get("country") or self.config.country_code
         default_country = (
             raw_country if raw_country in {code for _, code in COUNTRY_OPTIONS} else "AR"
         )
         valid_modes = {val for _, val in CONNECTION_MODE_OPTIONS}
         saved_mode = self._saved_form.get("mode", "")
+        if saved_mode in ("ngrok_dev", "ngrok_app"):
+            saved_mode = "ngrok"
         default_mode = (
             saved_mode
             if saved_mode in valid_modes
             else _infer_connection_mode(self.config.https_url)
         )
+        valid_domains = {val for _, val in NGROK_DOMAIN_OPTIONS}
+        saved_domain = self._saved_form.get("ngrok_domain", "")
+        default_domain = (
+            saved_domain
+            if saved_domain in valid_domains
+            else _infer_ngrok_domain(self.config.https_url)
+        )
         default_url_value = self._saved_form.get("url") or self.config.https_url
-        if default_mode in ("ngrok_dev", "ngrok_app"):
+        if default_mode == "ngrok":
             for sfx in (".ngrok-free.dev", ".ngrok-free.app"):
                 if sfx in default_url_value:
                     default_url_value = (
@@ -195,8 +236,7 @@ class ClientConnectScreen(BaseTUIScreen):
                         .split(sfx)[0]
                     )
                     break
-        is_ngrok = default_mode in ("ngrok_dev", "ngrok_app")
-        ngrok_suffix = ".ngrok-free.app" if default_mode == "ngrok_app" else ".ngrok-free.dev"
+        is_ngrok = default_mode == "ngrok"
         with Vertical(id="connect_wrapper"):
             with Vertical(id="connect_panel"):
                 yield Label("CONECTAR AL SERVIDOR", classes="modal-title")
@@ -216,7 +256,7 @@ class ClientConnectScreen(BaseTUIScreen):
                 with Horizontal(classes="connect-row"):
                     with Vertical(classes="connect-col-wide"):
                         yield Label(
-                            f"ID ngrok (sin https:// ni {ngrok_suffix})"
+                            "ID ngrok — 5 partes (sin guiones)"
                             if is_ngrok
                             else "URL / Host del servidor",
                             id="conn_url_label",
@@ -224,21 +264,30 @@ class ClientConnectScreen(BaseTUIScreen):
                         )
                         yield Input(
                             value=default_url_value,
-                            placeholder=(
-                                "ej. abc123 (o pegá la URL completa)"
-                                if is_ngrok
-                                else "ej. https://localhost"
-                            ),
+                            placeholder="ej. https://localhost",
                             classes="tui-input",
                             id="conn_url",
                         )
-                    with Vertical(classes="connect-col-narrow"):
-                        yield Label("Ruta base (opcional)", classes="modal-label")
-                        yield Input(
-                            value=default_path,
-                            placeholder="ej. / o /proxy",
-                            classes="tui-input",
-                            id="conn_path",
+                        initial_parts = (
+                            split_ngrok_id(default_url_value) if is_ngrok else ["", "", "", "", ""]
+                        )
+                        with Horizontal(id="ngrok_parts_row"):
+                            for part_idx in range(5):
+                                yield Input(
+                                    value=initial_parts[part_idx],
+                                    placeholder="xxxx" if part_idx == 0 else "xxx",
+                                    classes="tui-input ngrok-part-input",
+                                    id=f"ngrok_part_{part_idx}",
+                                )
+                                if part_idx < 4:
+                                    yield Label("-", classes="ngrok-sep")
+                    with Vertical(id="conn_domain_col", classes="connect-col-narrow"):
+                        yield Label("Dominio ngrok", classes="modal-label")
+                        yield Select(
+                            NGROK_DOMAIN_OPTIONS,
+                            value=default_domain,
+                            allow_blank=False,
+                            id="conn_ngrok_domain",
                         )
 
                 yield Label("Usuario", classes="modal-label")
@@ -266,53 +315,95 @@ class ClientConnectScreen(BaseTUIScreen):
 
     def on_mount(self) -> None:
         super().on_mount()
+        self._apply_mode_ui(self._selected_mode(), focus_input=True)
         self._refresh_preview()
-        self.query_one("#conn_url", Input).focus()
 
     def _selected_mode(self) -> str:
         mode_val = self.query_one("#conn_mode", Select).value
         return str(mode_val).strip().lower() if isinstance(mode_val, str) else "localhost"
 
-    def _apply_mode_ui(self, mode: str) -> None:
+    def _ngrok_parts_inputs(self) -> list[Input]:
+        return [self.query_one(f"#ngrok_part_{i}", Input) for i in range(5)]
+
+    def _set_ngrok_parts(self, parts: list[str]) -> None:
+        self._syncing_ngrok = True
+        try:
+            for idx, inp in enumerate(self._ngrok_parts_inputs()):
+                inp.value = parts[idx] if idx < len(parts) else ""
+        finally:
+            self._syncing_ngrok = False
+
+    def _sync_url_from_ngrok_parts(self) -> None:
+        joined = "-".join(
+            inp.value.strip() for inp in self._ngrok_parts_inputs() if inp.value.strip()
+        )
+        self._syncing_ngrok = True
+        try:
+            self.query_one("#conn_url", Input).value = joined
+        finally:
+            self._syncing_ngrok = False
+
+    def _selected_ngrok_domain(self) -> str:
+        val = self.query_one("#conn_ngrok_domain", Select).value
+        return str(val).strip() if isinstance(val, str) else "ngrok-free.dev"
+
+    def _apply_mode_ui(self, mode: str, *, focus_input: bool = True) -> None:
         url_label = self.query_one("#conn_url_label", Label)
         url_input = self.query_one("#conn_url", Input)
-        path_input = self.query_one("#conn_path", Input)
+        parts_row = self.query_one("#ngrok_parts_row", Horizontal)
+        domain_col = self.query_one("#conn_domain_col", Vertical)
         current_val = url_input.value.strip()
 
-        if mode in ("ngrok_dev", "ngrok_app"):
-            suffix = ".ngrok-free.app" if mode == "ngrok_app" else ".ngrok-free.dev"
-            url_label.update(f"ID ngrok (sin https:// ni {suffix})")
-            url_input.placeholder = "ej. abc123 (o pegá la URL completa)"
+        if mode == "ngrok":
+            url_label.update("ID ngrok — 5 partes (sin guiones)")
+            url_input.display = False
+            parts_row.display = True
+            domain_col.display = True
             if current_val.startswith(
                 ("https://localhost", "http://localhost", "https://127.0.0.1")
             ):
-                url_input.value = ""
-            url_input.focus()
+                self._syncing_ngrok = True
+                try:
+                    url_input.value = ""
+                finally:
+                    self._syncing_ngrok = False
+                self._set_ngrok_parts(["", "", "", "", ""])
+            elif current_val:
+                self._set_ngrok_parts(split_ngrok_id(current_val))
+            if focus_input:
+                self.query_one("#ngrok_part_0", Input).focus()
         elif mode == "localhost":
+            url_input.display = True
+            parts_row.display = False
+            domain_col.display = False
             url_label.update("URL / Host del servidor")
             url_input.placeholder = "ej. https://localhost"
             if not current_val or ("://" not in current_val and "." not in current_val):
                 url_input.value = _local_default_url()
-            if not path_input.value.strip():
-                path_input.value = "/"
+            if focus_input:
+                url_input.focus()
         else:
+            url_input.display = True
+            parts_row.display = False
+            domain_col.display = False
             url_label.update("URL / Host del servidor")
             url_input.placeholder = "ej. https://mi-servidor.com:8443"
             if current_val == _local_default_url():
                 url_input.value = ""
-            url_input.focus()
+            if focus_input:
+                url_input.focus()
 
     def _build_config_from_form(self) -> tuple[ProxyConfig, str]:
         mode = self._selected_mode()
+        ngrok_domain = self._selected_ngrok_domain()
         raw_url = self.query_one("#conn_url", Input).value.strip()
-        server_url = resolve_server_url(raw_url, mode)
-        base_path = self.query_one("#conn_path", Input).value.strip()
+        server_url = resolve_server_url(raw_url, mode, ngrok_domain)
         username = self.query_one("#conn_user", Input).value.strip().lower()
         country_val = self.query_one("#conn_country", Select).value
         country = str(country_val).strip().upper() if isinstance(country_val, str) else "AR"
         cfg = build_proxy_config_from_inputs(
             server_url=server_url,
-            base_path=base_path,
+            base_path="/",
             country_code=country,
         )
         return cfg, username
@@ -320,11 +411,7 @@ class ClientConnectScreen(BaseTUIScreen):
     def _refresh_preview(self) -> None:
         raw_url = self.query_one("#conn_url", Input).value.strip()
         if not raw_url:
-            hint = (
-                "ingresá ID de ngrok"
-                if self._selected_mode() in ("ngrok_dev", "ngrok_app")
-                else "ingresá URL/host"
-            )
+            hint = "ingresá ID de ngrok" if self._selected_mode() == "ngrok" else "ingresá URL/host"
             self.query_one("#conn_preview", Label).update(f"Target: ({hint})")
             return
         cfg, _ = self._build_config_from_form()
@@ -333,20 +420,77 @@ class ClientConnectScreen(BaseTUIScreen):
         )
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id in ("conn_url", "conn_path"):
+        if self._syncing_ngrok:
+            return
+        input_id = event.input.id or ""
+        if input_id.startswith("ngrok_part_"):
+            idx = int(input_id.rsplit("_", 1)[1])
+            val = event.value
+            if "-" in val or "://" in val or ".ngrok" in val:
+                if val.endswith("-") and val.count("-") == 1 and "://" not in val:
+                    self._syncing_ngrok = True
+                    try:
+                        event.input.value = val[:-1]
+                    finally:
+                        self._syncing_ngrok = False
+                    self._sync_url_from_ngrok_parts()
+                    self._refresh_preview()
+                    if idx < 4:
+                        self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
+                    return
+                parts = split_ngrok_id(val)
+                self._set_ngrok_parts(parts)
+                self._sync_url_from_ngrok_parts()
+                self._refresh_preview()
+                next_idx = min(4, sum(1 for p in parts if p))
+                self.query_one(f"#ngrok_part_{next_idx}", Input).focus()
+                return
+            self._sync_url_from_ngrok_parts()
+            self._refresh_preview()
+        elif input_id == "conn_url":
+            if self._selected_mode() == "ngrok":
+                self._set_ngrok_parts(split_ngrok_id(event.value))
             self._refresh_preview()
         else:
             super().on_input_changed(event)
+
+    def on_key(self, event: events.Key) -> None:
+        focused = self.app.focused
+        if isinstance(focused, Input) and (focused.id or "").startswith("ngrok_part_"):
+            idx = int((focused.id or "0").rsplit("_", 1)[1])
+            if event.character in ("-", " ", "."):
+                event.prevent_default()
+                event.stop()
+                if idx < 4:
+                    self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
+                return
+            if event.key == "backspace" and focused.value == "" and idx > 0:
+                event.prevent_default()
+                event.stop()
+                self.query_one(f"#ngrok_part_{idx - 1}", Input).focus()
+                return
+            if event.key == "left" and focused.cursor_position == 0 and idx > 0:
+                event.prevent_default()
+                event.stop()
+                self.query_one(f"#ngrok_part_{idx - 1}", Input).focus()
+                return
+            if event.key == "right" and focused.cursor_position >= len(focused.value) and idx < 4:
+                event.prevent_default()
+                event.stop()
+                self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
+                return
+        super().on_key(event)
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "conn_mode":
             self._apply_mode_ui(self._selected_mode())
             self._refresh_preview()
-        elif event.select.id == "conn_country":
+        elif event.select.id in ("conn_ngrok_domain", "conn_country"):
             self._refresh_preview()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id in ("conn_url", "conn_path", "conn_user"):
+        input_id = event.input.id or ""
+        if input_id in ("conn_url", "conn_user") or input_id.startswith("ngrok_part_"):
             self._attempt_connect()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -360,15 +504,15 @@ class ClientConnectScreen(BaseTUIScreen):
             return
         try:
             mode = self._selected_mode()
+            ngrok_domain = self._selected_ngrok_domain()
             raw_url = self.query_one("#conn_url", Input).value.strip()
-            base_path = self.query_one("#conn_path", Input).value.strip()
             username = self.query_one("#conn_user", Input).value.strip().lower()
             country_val = self.query_one("#conn_country", Select).value
             country = str(country_val).strip().upper() if isinstance(country_val, str) else "AR"
             save_last_connection(
                 mode=mode,
+                ngrok_domain=ngrok_domain,
                 url=raw_url,
-                path=base_path,
                 user=username,
                 country=country,
             )

@@ -614,13 +614,11 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch, tmp_path):
 
                 # Local defaults prefilled regardless of remote PROXY_HOST
                 assert app.screen.query_one("#conn_url", Input).value == "https://localhost"
-                assert app.screen.query_one("#conn_path", Input).value == "/"
                 assert app.screen.query_one("#conn_user", Input).value == "marcos"
                 country_select = app.screen.query_one("#conn_country", Select)
                 assert country_select.value == "AR"
 
                 app.screen.query_one("#conn_url", Input).value = "https://proxy.example.com:8443"
-                app.screen.query_one("#conn_path", Input).value = "/edi2"
                 app.screen.query_one("#conn_user", Input).value = "lucas"
                 country_select.value = "US"
 
@@ -629,12 +627,12 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch, tmp_path):
                 await pilot.pause()
 
                 assert isinstance(app.screen, ClientScreen)
-                assert app.screen.config.full_https_url == "https://proxy.example.com:8443/edi2"
+                assert app.screen.config.full_https_url == "https://proxy.example.com:8443"
                 assert app.screen.config.country_code == "US"
                 assert app.screen.current_user == "lucas"
 
                 called_urls = [c.args[0] for c in mock_get.call_args_list]
-                assert "https://proxy.example.com:8443/edi2/" in called_urls
+                assert "https://proxy.example.com:8443/" in called_urls
                 assert mock_get.call_args_list[0].kwargs["headers"]["X-Country-Code"] == "US"
                 mock_post.assert_not_called()
 
@@ -650,12 +648,14 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
     last_file = tmp_path / "last_connection.json"
     monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", last_file)
 
-    assert resolve_server_url("abc123", "ngrok_dev") == "https://abc123.ngrok-free.dev"
-    assert resolve_server_url("abc123", "ngrok_app") == "https://abc123.ngrok-free.app"
     assert (
-        resolve_server_url("abc123.ngrok-free.dev", "ngrok_dev") == "https://abc123.ngrok-free.dev"
+        resolve_server_url("abc123", "ngrok", "ngrok-free.dev") == "https://abc123.ngrok-free.dev"
     )
-    assert resolve_server_url("https://abc123.ngrok.io", "ngrok_dev") == "https://abc123.ngrok.io"
+    assert (
+        resolve_server_url("abc123", "ngrok", "ngrok-free.app") == "https://abc123.ngrok-free.app"
+    )
+    assert resolve_server_url("abc123.ngrok-free.dev", "ngrok") == "https://abc123.ngrok-free.dev"
+    assert resolve_server_url("https://abc123.ngrok.io", "ngrok") == "https://abc123.ngrok.io"
     assert resolve_server_url("https://localhost", "localhost") == "https://localhost"
 
     async def _test():
@@ -663,37 +663,55 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
         app = ProxyApp(initial_screen=screen)
         async with app.run_test(size=(90, 28)) as pilot:
             mode_select = screen.query_one("#conn_mode", Select)
+            domain_select = screen.query_one("#conn_ngrok_domain", Select)
             url_input = screen.query_one("#conn_url", Input)
             preview = screen.query_one("#conn_preview", Label)
 
             assert mode_select.value == "localhost"
             assert url_input.value == "https://localhost"
+            assert screen.query_one("#conn_domain_col").display is False
 
-            mode_select.value = "ngrok_dev"
+            mode_select.value = "ngrok"
             await pilot.pause()
             assert url_input.value == ""
+            assert screen.query_one("#ngrok_parts_row").display is True
+            assert screen.query_one("#conn_domain_col").display is True
+            assert domain_select.value == "ngrok-free.dev"
+            assert url_input.display is False
 
-            url_input.value = "demo99"
+            # Paste or type full 5-part ngrok ID into part 0 -> splits across 5 inputs
+            part0 = screen.query_one("#ngrok_part_0", Input)
+            part0.value = "24a1-181-45-120-8"
             await pilot.pause()
-            assert "https://demo99.ngrok-free.dev/api/..." in str(preview.content)
+            assert part0.value == "24a1"
+            assert screen.query_one("#ngrok_part_1", Input).value == "181"
+            assert screen.query_one("#ngrok_part_4", Input).value == "8"
+            assert "https://24a1-181-45-120-8.ngrok-free.dev/api/..." in str(preview.content)
+
+            # Edit an individual segment directly (e.g. clicking part 2)
+            screen.query_one("#ngrok_part_2", Input).value = "99"
+            await pilot.pause()
+            assert url_input.value == "24a1-181-99-120-8"
             cfg, _ = screen._build_config_from_form()
-            assert cfg.https_url == "https://demo99.ngrok-free.dev"
+            assert cfg.https_url == "https://24a1-181-99-120-8.ngrok-free.dev"
             assert cfg.default_headers["ngrok-skip-browser-warning"] == "true"
 
-            mode_select.value = "ngrok_app"
+            domain_select.value = "ngrok-free.app"
             await pilot.pause()
-            assert "https://demo99.ngrok-free.app/api/..." in str(preview.content)
-            screen.query_one("#conn_path", Input).value = "/proxy"
+            assert "https://24a1-181-99-120-8.ngrok-free.app/api/..." in str(preview.content)
             await pilot.press("escape")
             await pilot.pause()
 
-        # Reopening ClientConnectScreen restores the saved ngrok ID, mode, and path
+        # Reopening ClientConnectScreen restores the saved ngrok 5 parts and domain
         reopened = ClientConnectScreen()
         app2 = ProxyApp(initial_screen=reopened)
         async with app2.run_test(size=(90, 28)):
-            assert reopened.query_one("#conn_mode", Select).value == "ngrok_app"
-            assert reopened.query_one("#conn_url", Input).value == "demo99"
-            assert reopened.query_one("#conn_path", Input).value == "/proxy"
+            assert reopened.query_one("#conn_mode", Select).value == "ngrok"
+            assert reopened.query_one("#conn_ngrok_domain", Select).value == "ngrok-free.app"
+            assert reopened.query_one("#conn_url", Input).value == "24a1-181-99-120-8"
+            assert reopened.query_one("#ngrok_part_0", Input).value == "24a1"
+            assert reopened.query_one("#ngrok_part_2", Input).value == "99"
+            assert reopened.query_one("#ngrok_part_4", Input).value == "8"
 
     asyncio.run(_test())
 
