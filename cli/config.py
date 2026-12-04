@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 from dataclasses import dataclass
@@ -133,6 +134,56 @@ def build_proxy_config_from_inputs(
         base_path=combined_path,
         country_code=country_code.strip().upper(),
     )
+
+
+def normalize_ngrok_url(raw_domain: str) -> str:
+    """Normalize an ngrok domain or URL string into an HTTPS URL."""
+    val = raw_domain.strip()
+    if not val:
+        return ""
+    if "://" in val:
+        return val.rstrip("/")
+    cleaned = val.strip("/")
+    if "." in cleaned:
+        return f"https://{cleaned}"
+    return f"https://{cleaned}.ngrok-free.app"
+
+
+def get_ngrok_domains() -> list[str]:
+    """Return configured ngrok domains from NGROK_DOMAINS (array/CSV) and legacy NGROK_DOMAIN."""
+    domains: list[str] = []
+    seen: set[str] = set()
+
+    def _add(item: str) -> None:
+        cleaned = item.strip().strip("\"'").strip()
+        if not cleaned:
+            return
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            domains.append(cleaned)
+
+    raw_many = os.getenv("NGROK_DOMAINS", "").strip()
+    if raw_many:
+        parsed_json: object = None
+        if raw_many.startswith("["):
+            try:
+                parsed_json = json.loads(raw_many)
+            except ValueError:
+                parsed_json = None
+        if isinstance(parsed_json, list):
+            for entry in parsed_json:
+                if isinstance(entry, str):
+                    _add(entry)
+        else:
+            for part in raw_many.replace(";", ",").split(","):
+                _add(part)
+
+    raw_single = os.getenv("NGROK_DOMAIN", "").strip()
+    if raw_single:
+        _add(raw_single)
+
+    return domains
 
 
 def get_proxy_config() -> ProxyConfig:

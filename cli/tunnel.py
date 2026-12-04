@@ -14,6 +14,8 @@ from pathlib import Path
 import requests
 from dotenv import find_dotenv, load_dotenv
 
+from .config import get_ngrok_domains
+
 
 def _extract_ngrok_url_from_api(timeout: float = 1.0) -> str:
     """Query ngrok's local inspection API for an active HTTPS public URL."""
@@ -200,8 +202,32 @@ class NgrokTunnelManager:
             )
 
         load_dotenv(find_dotenv(usecwd=True), override=False)
+        domains = get_ngrok_domains()
+        candidates = domains if domains else [""]
+
+        last_detail = ""
+        for domain in candidates:
+            ok, pub_url, detail = self._start_with_domain(
+                ngrok_bin, target_url, domain, timeout=timeout
+            )
+            if ok:
+                return True, pub_url, detail
+            last_detail = detail
+            lower = detail.lower()
+            if "err_ngrok_320" not in lower and "reserved for another account" not in lower:
+                return False, "", detail
+        return False, "", last_detail
+
+    def _start_with_domain(
+        self,
+        ngrok_bin: str,
+        target_url: str,
+        static_domain: str,
+        *,
+        timeout: float,
+    ) -> tuple[bool, str, str]:
+        """Spawn ngrok once with an optional --url domain and wait for readiness."""
         cmd = [ngrok_bin, "http", target_url, "--log=stdout", "--log-format=json"]
-        static_domain = os.getenv("NGROK_DOMAIN", "").strip()
         expected_host = (
             static_domain.removeprefix("https://").removeprefix("http://").split("/", 1)[0].lower()
             if static_domain

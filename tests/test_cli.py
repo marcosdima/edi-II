@@ -407,6 +407,7 @@ def test_ngrok_tunnel_manager_lifecycle():
     mock_proc_err = MagicMock(stdout=fake_err_stdout)
     mock_proc_err.poll.return_value = 1
     with (
+        patch.dict("os.environ", {"NGROK_DOMAINS": "", "NGROK_DOMAIN": ""}),
         patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
         patch.object(mgr, "cleanup_orphans", return_value=[]),
         patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
@@ -417,7 +418,7 @@ def test_ngrok_tunnel_manager_lifecycle():
         assert url == ""
         assert "ERR_NGROK_320" in msg
 
-    # Successful start + clean stop with mocked Popen
+    # Successful start + clean stop with mocked Popen (no NGROK_DOMAINS/NGROK_DOMAIN)
     fake_stdout = io.StringIO(
         '{"lvl":"info","msg":"starting web service"}\n'
         '{"lvl":"info","msg":"started tunnel","url":"https://live123.ngrok-free.app"}\n'
@@ -426,6 +427,7 @@ def test_ngrok_tunnel_manager_lifecycle():
     mock_proc.poll.return_value = None
 
     with (
+        patch.dict("os.environ", {"NGROK_DOMAINS": "", "NGROK_DOMAIN": ""}),
         patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
         patch("cli.tunnel.subprocess.Popen", return_value=mock_proc),
         patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
@@ -441,14 +443,53 @@ def test_ngrok_tunnel_manager_lifecycle():
         assert mgr.is_running is False
         assert mgr.public_url == ""
 
-    # Static domain from NGROK_DOMAIN is passed via --url
+    # NGROK_DOMAINS array tries domains in order and falls back on ERR_NGROK_320
+    from cli.config import get_ngrok_domains
+
+    with patch.dict(
+        "os.environ",
+        {
+            "NGROK_DOMAINS": '["first-taken.ngrok-free.dev","second-mine.ngrok-free.dev"]',
+            "NGROK_DOMAIN": "",
+        },
+    ):
+        assert get_ngrok_domains() == [
+            "first-taken.ngrok-free.dev",
+            "second-mine.ngrok-free.dev",
+        ]
+        proc_first = MagicMock(
+            stdout=io.StringIO(
+                '{"lvl":"crit","msg":"command failed","err":"This domain is reserved for another account. ERR_NGROK_320"}\n'
+            )
+        )
+        proc_first.poll.return_value = 1
+        proc_second = MagicMock(
+            stdout=io.StringIO(
+                '{"lvl":"info","msg":"started tunnel","url":"https://second-mine.ngrok-free.dev"}\n'
+            )
+        )
+        proc_second.poll.return_value = None
+        with (
+            patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
+            patch("cli.tunnel.subprocess.Popen", side_effect=[proc_first, proc_second]) as mock_p,
+            patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
+        ):
+            ok, url, _ = mgr.start("https://localhost:443", timeout=2.0)
+            assert ok is True
+            assert url == "https://second-mine.ngrok-free.dev"
+            assert mock_p.call_count == 2
+            assert "first-taken.ngrok-free.dev" in mock_p.call_args_list[0].args[0]
+            assert "second-mine.ngrok-free.dev" in mock_p.call_args_list[1].args[0]
+            mgr.stop()
+
+    # Legacy static domain from NGROK_DOMAIN is also passed via --url
     fake_stdout_domain = io.StringIO(
         '{"lvl":"info","msg":"started tunnel","url":"https://edi2-demo.ngrok-free.app"}\n'
     )
     mock_proc_domain = MagicMock(stdout=fake_stdout_domain)
     mock_proc_domain.poll.return_value = None
     with (
-        patch.dict("os.environ", {"NGROK_DOMAIN": "edi2-demo.ngrok-free.app"}),
+        patch.dict("os.environ", {"NGROK_DOMAINS": "", "NGROK_DOMAIN": "edi2-demo.ngrok-free.app"}),
         patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
         patch("cli.tunnel.subprocess.Popen", return_value=mock_proc_domain) as mock_popen,
         patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),

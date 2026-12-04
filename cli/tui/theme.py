@@ -935,7 +935,8 @@ Screen.-short #connect_panel .ngrok-sep {
 
 #connect_panel > .modal-label,
 .connect-col-wide > .modal-label,
-.connect-col-narrow > .modal-label {
+.connect-col-narrow > .modal-label,
+.connect-col-env > .modal-label {
     margin-top: 0;
 }
 
@@ -955,12 +956,18 @@ Screen.-short #connect_panel .ngrok-sep {
     height: auto;
 }
 
+.connect-col-env {
+    width: 1fr;
+    height: auto;
+}
+
 Screen.-xs .connect-row {
     layout: vertical;
 }
 
 Screen.-xs .connect-col-wide,
-Screen.-xs .connect-col-narrow {
+Screen.-xs .connect-col-narrow,
+Screen.-xs .connect-col-env {
     width: 100%;
     padding-right: 0;
     padding-left: 0;
@@ -968,6 +975,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode,
 #conn_ngrok_domain,
+#conn_env_domain,
 #conn_country {
     width: 100%;
     height: auto;
@@ -996,6 +1004,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode > SelectCurrent,
 #conn_ngrok_domain > SelectCurrent,
+#conn_env_domain > SelectCurrent,
 #conn_country > SelectCurrent {
     background: #0c0c0c;
     border: solid #262626;
@@ -1004,6 +1013,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode:focus > SelectCurrent,
 #conn_ngrok_domain:focus > SelectCurrent,
+#conn_env_domain:focus > SelectCurrent,
 #conn_country:focus > SelectCurrent {
     border: solid #525252;
     background: #121212;
@@ -1011,6 +1021,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode > SelectOverlay,
 #conn_ngrok_domain > SelectOverlay,
+#conn_env_domain > SelectOverlay,
 #conn_country > SelectOverlay {
     width: 100%;
     max-height: 10;

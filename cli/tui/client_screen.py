@@ -1,7 +1,6 @@
 """Dedicated Client connection screen and connected Client workspace."""
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,13 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, Input, Label, RichLog, Select, Static
 
 from ..client import ProxyClient
-from ..config import ProxyConfig, build_proxy_config_from_inputs, get_proxy_config
+from ..config import (
+    ProxyConfig,
+    build_proxy_config_from_inputs,
+    get_ngrok_domains,
+    get_proxy_config,
+    normalize_ngrok_url,
+)
 from .ai_screen import AIScreen
 from .base_screen import BaseTUIScreen, CommandSpec
 from .inbox_screen import InboxScreen
@@ -48,7 +53,7 @@ COUNTRY_OPTIONS: list[tuple[str, str]] = [
 
 CONNECTION_MODE_OPTIONS: list[tuple[str, str]] = [
     ("Localhost (https://localhost)", "localhost"),
-    ("Ngrok del .env (NGROK_DOMAIN)", "ngrok_env"),
+    ("Ngrok del .env (NGROK_DOMAINS)", "ngrok_env"),
     ("Ngrok — 3 palabras", "ngrok_words"),
     ("Ngrok — Alfanumérico (5 partes)", "ngrok_id"),
     ("Texto plano (URL / Host)", "custom"),
@@ -70,22 +75,22 @@ def _local_default_url() -> str:
     )
 
 
-def _env_ngrok_domain() -> str:
-    """Return the raw NGROK_DOMAIN configured in the environment/.env."""
-    return os.getenv("NGROK_DOMAIN", "").strip()
+def _env_ngrok_options() -> list[tuple[str, str]]:
+    """Return (label, https_url) options from NGROK_DOMAINS / NGROK_DOMAIN in .env."""
+    options: list[tuple[str, str]] = []
+    for raw in get_ngrok_domains():
+        url = normalize_ngrok_url(raw)
+        if not url:
+            continue
+        label = url.removeprefix("https://").removeprefix("http://").rstrip("/")
+        options.append((label, url))
+    return options
 
 
 def _env_ngrok_url() -> str:
-    """Resolve NGROK_DOMAIN from environment/.env into a full HTTPS URL, or '' if unset."""
-    raw = _env_ngrok_domain()
-    if not raw:
-        return ""
-    if "://" in raw:
-        return raw.rstrip("/")
-    cleaned = raw.strip("/")
-    if "." in cleaned:
-        return f"https://{cleaned}"
-    return f"https://{cleaned}.ngrok-free.app"
+    """Resolve default ngrok URL from NGROK_DOMAINS / NGROK_DOMAIN, or '' if unset."""
+    options = _env_ngrok_options()
+    return options[0][1] if options else ""
 
 
 def _strip_ngrok_domain(raw_value: str) -> str:
@@ -292,7 +297,11 @@ class ClientConnectScreen(BaseTUIScreen):
         )
 
         if default_mode == "ngrok_env":
-            default_url_value = _env_ngrok_url()
+            env_urls = {url for _, url in _env_ngrok_options()}
+            normalized_saved = normalize_ngrok_url(saved_url) if saved_url else ""
+            default_url_value = (
+                normalized_saved if normalized_saved in env_urls else _env_ngrok_url()
+            )
         elif default_mode in ("ngrok_words", "ngrok_id"):
             default_url_value = _strip_ngrok_domain(saved_url or self.config.https_url)
         elif default_mode == "localhost":
@@ -301,6 +310,14 @@ class ClientConnectScreen(BaseTUIScreen):
             default_url_value = saved_url or self.config.https_url
         self._mode_urls[default_mode] = default_url_value
 
+        env_options = _env_ngrok_options()
+        env_urls = {url for _, url in env_options}
+        env_select_options = env_options or [("Sin NGROK_DOMAINS en .env", "")]
+        default_env_choice = (
+            default_url_value
+            if default_mode == "ngrok_env" and default_url_value in env_urls
+            else env_select_options[0][1]
+        )
         is_segmented = default_mode in ("ngrok_words", "ngrok_id")
         parts_count = 5 if default_mode == "ngrok_id" else 3
         initial_parts = split_ngrok_id(default_url_value) if is_segmented else ["", "", "", "", ""]
@@ -328,6 +345,14 @@ class ClientConnectScreen(BaseTUIScreen):
                             value=default_domain,
                             allow_blank=False,
                             id="conn_ngrok_domain",
+                        )
+                    with Vertical(id="conn_env_col", classes="connect-col-env"):
+                        yield Label("Dominio (.env)", classes="modal-label")
+                        yield Select(
+                            env_select_options,
+                            value=default_env_choice,
+                            allow_blank=False,
+                            id="conn_env_domain",
                         )
 
                 yield Label(
@@ -437,6 +462,7 @@ class ClientConnectScreen(BaseTUIScreen):
         url_input = self.query_one("#conn_url", Input)
         parts_row = self.query_one("#ngrok_parts_row", Horizontal)
         domain_col = self.query_one("#conn_domain_col", Vertical)
+        env_col = self.query_one("#conn_env_col", Vertical)
 
         if self._active_mode != mode:
             self._mode_urls[self._active_mode] = url_input.value.strip()
@@ -452,6 +478,7 @@ class ClientConnectScreen(BaseTUIScreen):
             url_input.display = False
             parts_row.display = True
             domain_col.display = True
+            env_col.display = False
             self._apply_ngrok_parts_visibility(count)
             saved_val = self._mode_urls.get(mode, "")
             parts = split_ngrok_id(saved_val) if saved_val else ["", "", "", "", ""]
@@ -468,14 +495,27 @@ class ClientConnectScreen(BaseTUIScreen):
         self._syncing_ngrok = True
         try:
             if mode == "localhost":
+                env_col.display = False
                 url_label.update("URL local")
                 url_input.placeholder = "ej. https://localhost"
                 url_input.value = self._mode_urls.get("localhost") or _local_default_url()
             elif mode == "ngrok_env":
-                url_label.update("Link ngrok desde .env (NGROK_DOMAIN)")
-                url_input.placeholder = "Definí NGROK_DOMAIN en .env (ej. mi-app.ngrok-free.app)"
-                url_input.value = _env_ngrok_url() or self._mode_urls.get("ngrok_env", "")
+                env_options = _env_ngrok_options()
+                env_col.display = bool(env_options)
+                url_label.update("Link ngrok desde .env (NGROK_DOMAINS)")
+                url_input.placeholder = "Definí NGROK_DOMAINS en .env (ej. mi-app.ngrok-free.app)"
+                if env_options:
+                    env_select = self.query_one("#conn_env_domain", Select)
+                    env_select.set_options(env_options)
+                    env_urls = {url for _, url in env_options}
+                    saved_env_url = normalize_ngrok_url(self._mode_urls.get("ngrok_env", ""))
+                    chosen = saved_env_url if saved_env_url in env_urls else env_options[0][1]
+                    env_select.value = chosen
+                    url_input.value = chosen
+                else:
+                    url_input.value = self._mode_urls.get("ngrok_env", "")
             else:
+                env_col.display = False
                 url_label.update("URL / Host en texto plano")
                 url_input.placeholder = "ej. https://mi-servidor.com:8443 o 192.168.1.50:8443"
                 url_input.value = self._mode_urls.get("custom", "")
@@ -506,7 +546,7 @@ class ClientConnectScreen(BaseTUIScreen):
         raw_url = self.query_one("#conn_url", Input).value.strip()
         if not raw_url:
             hints = {
-                "ngrok_env": "definí NGROK_DOMAIN en .env",
+                "ngrok_env": "definí NGROK_DOMAINS en .env",
                 "ngrok_words": "ingresá las 3 palabras de ngrok",
                 "ngrok_id": "ingresá las 5 partes del ID ngrok",
                 "localhost": "ingresá la URL local",
@@ -613,6 +653,17 @@ class ClientConnectScreen(BaseTUIScreen):
         if event.select.id == "conn_mode":
             self._apply_mode_ui(self._selected_mode())
             self._refresh_preview()
+        elif event.select.id == "conn_env_domain":
+            if self._selected_mode() != "ngrok_env":
+                return
+            chosen = str(event.value or "").strip()
+            self._syncing_ngrok = True
+            try:
+                self.query_one("#conn_url", Input).value = chosen
+            finally:
+                self._syncing_ngrok = False
+            self._mode_urls["ngrok_env"] = chosen
+            self._refresh_preview()
         elif event.select.id in ("conn_ngrok_domain", "conn_country"):
             self._refresh_preview()
 
@@ -691,8 +742,8 @@ class ClientConnectScreen(BaseTUIScreen):
             status.display = False
             if mode == "ngrok_env":
                 self.show_toast(
-                    "NGROK_DOMAIN no configurado",
-                    "Definí NGROK_DOMAIN en .env o ingresá la URL manualmente.",
+                    "NGROK_DOMAINS no configurado",
+                    "Definí NGROK_DOMAINS en .env o ingresá la URL manualmente.",
                     kind="error",
                 )
             else:

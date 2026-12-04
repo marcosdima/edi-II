@@ -648,7 +648,11 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
 
     last_file = tmp_path / "last_connection.json"
     monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", last_file)
-    monkeypatch.setenv("NGROK_DOMAIN", "edi2-demo.ngrok-free.app")
+    monkeypatch.setenv(
+        "NGROK_DOMAINS",
+        '["subtype-percent-sugar.ngrok-free.dev","marrow-tidbit-underline.ngrok-free.dev"]',
+    )
+    monkeypatch.delenv("NGROK_DOMAIN", raising=False)
 
     assert [val for _, val in CONNECTION_MODE_OPTIONS] == [
         "localhost",
@@ -657,7 +661,7 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
         "ngrok_id",
         "custom",
     ]
-    assert resolve_server_url("", "ngrok_env") == "https://edi2-demo.ngrok-free.app"
+    assert resolve_server_url("", "ngrok_env") == "https://subtype-percent-sugar.ngrok-free.dev"
     assert (
         resolve_server_url("abc123", "ngrok_words", "ngrok-free.dev")
         == "https://abc123.ngrok-free.dev"
@@ -685,14 +689,22 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
             assert screen.query_one("#conn_domain_col").display is False
             assert screen.query_one("#ngrok_parts_row").display is False
 
-            # 2. Ngrok del .env
+            # 2. Ngrok del .env (NGROK_DOMAINS array selector)
             mode_select.value = "ngrok_env"
             await pilot.pause()
+            env_select = screen.query_one("#conn_env_domain", Select)
             assert url_input.display is True
-            assert url_input.value == "https://edi2-demo.ngrok-free.app"
+            assert screen.query_one("#conn_env_col").display is True
+            assert env_select.value == "https://subtype-percent-sugar.ngrok-free.dev"
+            assert url_input.value == "https://subtype-percent-sugar.ngrok-free.dev"
             assert screen.query_one("#conn_domain_col").display is False
             assert screen.query_one("#ngrok_parts_row").display is False
-            assert "https://edi2-demo.ngrok-free.app/api/..." in str(preview.content)
+            assert "https://subtype-percent-sugar.ngrok-free.dev/api/..." in str(preview.content)
+
+            env_select.value = "https://marrow-tidbit-underline.ngrok-free.dev"
+            await pilot.pause()
+            assert url_input.value == "https://marrow-tidbit-underline.ngrok-free.dev"
+            assert "https://marrow-tidbit-underline.ngrok-free.dev/api/..." in str(preview.content)
 
             # 3. Ngrok — 3 palabras
             mode_select.value = "ngrok_words"
@@ -779,12 +791,13 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
 
 
 def test_client_connect_ngrok_env_missing_shows_toast(monkeypatch, tmp_path):
-    """Verify selecting ngrok_env without NGROK_DOMAIN in .env warns clearly instead of failing blindly."""
+    """Verify selecting ngrok_env without NGROK_DOMAINS in .env warns clearly instead of failing blindly."""
     from textual.widgets import Label, Select
 
     from cli.tui.toast import ExpandableToast
 
     monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", tmp_path / "last_env.json")
+    monkeypatch.delenv("NGROK_DOMAINS", raising=False)
     monkeypatch.delenv("NGROK_DOMAIN", raising=False)
 
     async def _test():
@@ -793,13 +806,14 @@ def test_client_connect_ngrok_env_missing_shows_toast(monkeypatch, tmp_path):
         async with app.run_test(size=(90, 28)) as pilot:
             screen.query_one("#conn_mode", Select).value = "ngrok_env"
             await pilot.pause()
+            assert screen.query_one("#conn_env_col").display is False
             assert screen.query_one("#conn_url", Input).value == ""
-            assert "NGROK_DOMAIN" in str(screen.query_one("#conn_preview", Label).content)
+            assert "NGROK_DOMAINS" in str(screen.query_one("#conn_preview", Label).content)
 
             await pilot.click("#btn_connect")
             await pilot.pause()
             toast = screen.query_one(ExpandableToast)
-            assert toast.toast_title == "NGROK_DOMAIN no configurado"
+            assert toast.toast_title == "NGROK_DOMAINS no configurado"
 
     asyncio.run(_test())
 

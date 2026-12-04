@@ -532,7 +532,7 @@ class ServerScreen(BaseTUIScreen):
                     self._safe_ui(
                         self._ui_write_log,
                         format_system_event(
-                            "El dominio NGROK_DOMAIN en .env no pertenece a la cuenta del authtoken actual. "
+                            "Ningún dominio de NGROK_DOMAINS en .env pertenece a la cuenta del authtoken actual. "
                             "Verificá tus dominios en https://dashboard.ngrok.com/domains o cambiá el authtoken."
                         ),
                     )
