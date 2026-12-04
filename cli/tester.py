@@ -632,8 +632,8 @@ class ProxyTester:
                 self._emit(f"Probar manual: {manual_cmd}")
             results.append((name, passed))
 
-            if step_wait is not None and idx < total:
-                next_name = steps[idx][0]
+            if step_wait is not None:
+                next_name = steps[idx][0] if idx < total else "el Resumen de Resultados"
                 if not step_wait(idx, total, next_name):
                     aborted = True
                     self._emit(

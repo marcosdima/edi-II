@@ -17,12 +17,14 @@ from cli.tui.theme import (
     COLOR_INFO,
     COLOR_SUCCESS,
     COLOR_WARNING,
+    format_argentina_time,
     format_card,
     format_chat_message,
     format_container_ps_output,
     format_docker_compose_output,
     format_dot_matrix,
     format_log_line,
+    format_message_preview,
     format_nginx_audit_lines,
     format_system_event,
     parse_nginx_filter,
@@ -40,7 +42,18 @@ def test_theme_formatting():
     )
     assert "marcos" in msg_me
     assert "Testing message" in msg_me
+    assert "09:00:00" in msg_me
     assert "#ffffff" in msg_me
+
+    # Message preview converts UTC ISO timestamps (including day wrap) to UTC-3
+    preview = format_message_preview(
+        sender="marcos",
+        content="Buenas noches",
+        created_at="2026-11-12T02:15:00+00:00",
+        current_user="marcos",
+    )
+    assert "23:15" in preview
+    assert format_argentina_time("2026-11-12T09:00:00-03:00") == "09:00:00"
 
     # Other user
     msg_other = format_chat_message(
@@ -532,7 +545,7 @@ def test_main_screen_headers_and_simulate_commands():
 
 
 def test_role_select_only_two_buttons_and_server_flow():
-    """Verify ProxyApp launches on RoleSelectScreen with 2 buttons and ServerScreen starts stack."""
+    """Verify ProxyApp launches on RoleSelectScreen with 2 buttons and ServerScreen checks status without auto-starting."""
     import subprocess
 
     from textual.widgets import Button
@@ -540,7 +553,7 @@ def test_role_select_only_two_buttons_and_server_flow():
     async def _test():
         with patch("cli.tui.server_screen.DockerManager.run_compose_cmd") as mock_compose:
             mock_compose.return_value = subprocess.CompletedProcess(
-                ["docker", "compose", "up", "-d"], 0, "Started", ""
+                ["docker", "compose", "ps", "--format", "json"], 0, "", ""
             )
             app = ProxyApp()
             async with app.run_test() as pilot:
@@ -554,7 +567,8 @@ def test_role_select_only_two_buttons_and_server_flow():
                 await pilot.pause()
                 await pilot.pause()
                 assert isinstance(app.screen, ServerScreen)
-                mock_compose.assert_any_call(["up", "-d"], capture_output=True)
+                mock_compose.assert_any_call(["ps", "--format", "json"], capture_output=True)
+                assert all(call.args[0] != ["up", "-d"] for call in mock_compose.call_args_list)
 
     asyncio.run(_test())
 
@@ -695,17 +709,25 @@ def test_log_formatters_docker_audit_and_security():
     assert len(audit_lines) == 2
     assert (
         COLOR_SUCCESS in audit_lines[0]
+        and "20:40:12" in audit_lines[0]
         and "[200]" in audit_lines[0]
         and "TLSv1.3" in audit_lines[0]
         and "geo=-" not in audit_lines[0]
     )
     assert (
         COLOR_WARNING in audit_lines[1]
+        and "20:40:13" in audit_lines[1]
         and "[429]" in audit_lines[1]
         and "geo=KP" in audit_lines[1]
         and "limitado" in audit_lines[1]
     )
     assert len(format_nginx_audit_lines(audit_raw, limit=1)) == 1
+
+    # Nginx error/warn timestamps also convert from UTC to Argentina (UTC-3)
+    err_lines = format_nginx_audit_lines(
+        "reverse-proxy  | 2026/12/03 01:33:02 [warn] 23#23: *1 upstream response buffered"
+    )
+    assert len(err_lines) == 1 and "22:33:02" in err_lines[0] and "[WARN]" in err_lines[0]
 
     # Default /nginx filter excludes /health noise and keeps real endpoints
     mixed_raw = (
@@ -720,8 +742,17 @@ def test_log_formatters_docker_audit_and_security():
     no_health = format_nginx_audit_lines(mixed_raw, exclude_health=excl_h, query=q_def)
     assert any("/api/chat/conversations" in ln for ln in no_health)
     assert any("(WS)" in ln for ln in no_health)
-    assert not any("/api/chat/health" in ln or "/api/ai/health" in ln for ln in no_health)
-    assert any("2 consulta(s) /health ocultadas" in ln for ln in no_health)
+    assert not any("/api/chat/health" in ln for ln in no_health)
+    assert any("/api/ai/health" in ln and "[429]" in ln for ln in no_health)
+    assert any("1 consulta(s) /health ocultadas" in ln for ln in no_health)
+
+    # Geo-blocked (403) requests to /health are still shown even when exclude_health=True
+    geo_health_raw = (
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:16 +0000] "GET /api/chat/health HTTP/1.1" '
+        'status=403 bytes=110 rt=0.000 urt="-" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="RU" ua="test"'
+    )
+    geo_lines = format_nginx_audit_lines(geo_health_raw, exclude_health=True)
+    assert len(geo_lines) == 1 and "[403]" in geo_lines[0] and "geo=RU" in geo_lines[0]
 
     # Explicit status/text/all filters
     excl_429, q_429, _ = parse_nginx_filter("429")
@@ -732,8 +763,12 @@ def test_log_formatters_docker_audit_and_security():
     all_lines = format_nginx_audit_lines(mixed_raw, exclude_health=excl_all, query=q_all)
     assert len(all_lines) == 4
 
-    # Only-health logs show clear guidance message when excluded
-    only_health_msg = format_nginx_audit_lines(audit_raw, exclude_health=True)
+    # Only-200-health logs show clear guidance message when excluded
+    only_health_200 = (
+        'reverse-proxy  | 172.18.0.1 - [29/Nov/2026:23:40:12 +0000] "GET /api/chat/health HTTP/1.1" '
+        'status=200 bytes=45 rt=0.002 urt="0.001" ssl="TLSv1.3/TLS_AES_256_GCM_SHA384" country="-" ua="test"'
+    )
+    only_health_msg = format_nginx_audit_lines(only_health_200, exclude_health=True)
     assert len(only_health_msg) == 1 and "/nginx all" in only_health_msg[0]
 
     # Tester log line formatting
@@ -807,7 +842,8 @@ def test_server_screen_has_seven_cards_and_step_by_step_run_all():
     assert any("[2/5]" in line for line in captured)
     assert any("Probar manual: curl -i " in line for line in captured)
 
-    # Full 5-step run also excludes chat & AI tests
+    # Full 5-step run also excludes chat & AI tests and pauses after step 5 before final summary
+    full_pauses: list[tuple[int, int, str]] = []
     with (
         patch.object(tester, "test_http_redirect", return_value=True),
         patch.object(tester, "test_gateway_root", return_value=True),
@@ -817,7 +853,14 @@ def test_server_screen_has_seven_cards_and_step_by_step_run_all():
         patch.object(tester, "test_chat_service", return_value=True) as mock_chat_full,
         patch.object(tester, "test_ai_service", return_value=True) as mock_ai_full,
     ):
-        assert tester.run_all() is True
+        assert (
+            tester.run_all(
+                step_wait=lambda idx, total, nxt: full_pauses.append((idx, total, nxt)) or True
+            )
+            is True
+        )
+        assert len(full_pauses) == 5
+        assert full_pauses[-1] == (5, 5, "el Resumen de Resultados")
         mock_chat_full.assert_not_called()
         mock_ai_full.assert_not_called()
 

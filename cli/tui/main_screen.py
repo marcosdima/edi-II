@@ -351,12 +351,18 @@ class MainScreen(BaseTUIScreen):
             elif mode == "audit":
                 exclude_health, query, _ = parse_nginx_filter(nginx_filter)
                 formatted = format_nginx_audit_lines(
-                    output, limit=15, exclude_health=exclude_health, query=query
+                    output, limit=10, exclude_health=exclude_health, query=query
                 )
             else:
                 formatted = format_docker_compose_output(output)
+            if mode == "audit" and self.is_mounted:
+                self._cancel_event.wait(timeout=0.35)
             for line in formatted:
+                if not self.is_mounted or (mode == "audit" and self._cancel_event.is_set()):
+                    return
                 self.app.call_from_thread(log.write, line)
+                if mode == "audit" and line.strip():
+                    self._cancel_event.wait(timeout=0.035)
             self._set_log_badge(
                 "OK  •  [Ctrl+L] Clear" if res.returncode == 0 else "ERROR  •  [Ctrl+L] Clear",
                 COLOR_SUCCESS if res.returncode == 0 else COLOR_ERROR,
@@ -429,20 +435,28 @@ class MainScreen(BaseTUIScreen):
             self._step_event.clear()
             self._waiting_for_step = True
 
-        self._safe_ui(
-            self._ui_write_log,
-            f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
-            f"Presioná [Enter] para continuar a {current_idx + 1}/{total}: {escape(next_name)} "
-            f"(o 'q' para cancelar)[/]",
-        )
-        self._set_log_badge(
-            f"PAUSADO ({current_idx}/{total})  •  [Enter] Avanzar",
-            COLOR_WARNING,
-        )
-        self._safe_ui(
-            self._ui_set_status,
-            f" ⏸ Presioná [Enter] para seguir ({current_idx + 1}/{total}: {next_name})  •  [q] Cancelar",
-        )
+        if current_idx >= total:
+            log_prompt = (
+                f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
+                f"Presioná [Enter] para ver {escape(next_name)} (o 'q' para cancelar)[/]"
+            )
+            badge_text = f"PAUSADO ({current_idx}/{total})  •  [Enter] Resumen"
+            status_text = f" ⏸ Presioná [Enter] para ver {next_name}  •  [q] Cancelar"
+        else:
+            log_prompt = (
+                f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
+                f"Presioná [Enter] para continuar a {current_idx + 1}/{total}: {escape(next_name)} "
+                f"(o 'q' para cancelar)[/]"
+            )
+            badge_text = f"PAUSADO ({current_idx}/{total})  •  [Enter] Avanzar"
+            status_text = (
+                f" ⏸ Presioná [Enter] para seguir ({current_idx + 1}/{total}: {next_name})  "
+                "•  [q] Cancelar"
+            )
+
+        self._safe_ui(self._ui_write_log, log_prompt)
+        self._set_log_badge(badge_text, COLOR_WARNING)
+        self._safe_ui(self._ui_set_status, status_text)
         self._safe_ui(self._ui_focus_input)
         self._step_event.wait()
         with self._step_lock:

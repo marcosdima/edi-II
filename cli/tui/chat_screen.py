@@ -17,6 +17,7 @@ from .base_screen import BaseTUIScreen, CommandSpec
 from .theme import (
     COLOR_MUTED,
     COLOR_SECONDARY,
+    format_argentina_time,
     format_chat_message,
     format_system_event,
 )
@@ -106,7 +107,7 @@ class ChatScreen(BaseTUIScreen):
     ) -> None:
         """Render a chat message, formatting AI replies as Markdown."""
         if sender == "ai":
-            time_str = created_at[11:19] if len(created_at) >= 19 else created_at
+            time_str = format_argentina_time(created_at)
             log.write(f"[dim {COLOR_MUTED}]{escape(time_str)}[/]  [bold {COLOR_SECONDARY}]ai[/]")
             if content.strip():
                 log.write(Markdown(content.strip(), code_theme="ansi_dark"))

@@ -123,7 +123,7 @@ class ServerScreen(BaseTUIScreen):
         Binding("escape", "go_back", "Back", show=False),
     ]
 
-    def __init__(self, config: ProxyConfig | None = None, auto_start: bool = True) -> None:
+    def __init__(self, config: ProxyConfig | None = None, auto_start: bool = False) -> None:
         super().__init__(config=config)
         self.add_class("server-screen")
         self.auto_start = auto_start
@@ -271,7 +271,7 @@ class ServerScreen(BaseTUIScreen):
             )
             self.action_start_stack()
         else:
-            log.write(format_system_event("Servidor listo. Seleccioná una acción o escribí /up."))
+            self.action_view_containers()
 
     def action_clear_log(self) -> None:
         self.query_one(RichLog).clear()
@@ -342,13 +342,19 @@ class ServerScreen(BaseTUIScreen):
         elif mode == "audit":
             exclude_health, query, _ = parse_nginx_filter(nginx_filter)
             formatted_lines = format_nginx_audit_lines(
-                combined, limit=20, exclude_health=exclude_health, query=query
+                combined, limit=10, exclude_health=exclude_health, query=query
             )
         else:
             formatted_lines = format_docker_compose_output(combined)
 
+        if mode == "audit" and self.is_mounted:
+            self._cancel_event.wait(timeout=0.35)
         for formatted in formatted_lines:
+            if not self.is_mounted or (mode == "audit" and self._cancel_event.is_set()):
+                return proc.returncode
             self.app.call_from_thread(log.write, formatted)
+            if mode == "audit" and formatted.strip():
+                self._cancel_event.wait(timeout=0.035)
 
         if proc.returncode == 0:
             self.app.call_from_thread(log.write, format_status_ok(status_done))
@@ -759,20 +765,28 @@ class ServerScreen(BaseTUIScreen):
             self._step_event.clear()
             self._waiting_for_step = True
 
-        self._safe_ui(
-            self._ui_write_log,
-            f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
-            f"Presioná [Enter] para continuar a {current_idx + 1}/{total}: {escape(next_name)} "
-            f"(o 'q' para cancelar)[/]",
-        )
-        self._set_log_badge(
-            f"PAUSADO ({current_idx}/{total})  •  [Enter] Avanzar",
-            COLOR_WARNING,
-        )
-        self._safe_ui(
-            self._ui_set_status,
-            f" ⏸ Presioná [Enter] para seguir ({current_idx + 1}/{total}: {next_name})  •  [q] Cancelar",
-        )
+        if current_idx >= total:
+            log_prompt = (
+                f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
+                f"Presioná [Enter] para ver {escape(next_name)} (o 'q' para cancelar)[/]"
+            )
+            badge_text = f"PAUSADO ({current_idx}/{total})  •  [Enter] Resumen"
+            status_text = f" ⏸ Presioná [Enter] para ver {next_name}  •  [q] Cancelar"
+        else:
+            log_prompt = (
+                f"\n[bold {COLOR_WARNING}]⏸  Paso {current_idx}/{total} finalizado — "
+                f"Presioná [Enter] para continuar a {current_idx + 1}/{total}: {escape(next_name)} "
+                f"(o 'q' para cancelar)[/]"
+            )
+            badge_text = f"PAUSADO ({current_idx}/{total})  •  [Enter] Avanzar"
+            status_text = (
+                f" ⏸ Presioná [Enter] para seguir ({current_idx + 1}/{total}: {next_name})  "
+                "•  [q] Cancelar"
+            )
+
+        self._safe_ui(self._ui_write_log, log_prompt)
+        self._set_log_badge(badge_text, COLOR_WARNING)
+        self._safe_ui(self._ui_set_status, status_text)
         self._safe_ui(self._ui_focus_input)
         self._step_event.wait()
         with self._step_lock:

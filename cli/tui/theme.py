@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 from rich.markup import escape
@@ -37,7 +37,7 @@ _AUDIT_LOG_RE = re.compile(
 )
 _NGINX_ERR_RE = re.compile(
     r"(?:(?P<svc>[a-zA-Z0-9_.-]+)\s*\|\s*)?"
-    r"\d{4}/\d{2}/\d{2}\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
+    r"(?P<dt>\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})\s+"
     r"\[(?P<level>[a-z]+)\]\s+\d+#\d+:\s+(?:\*\d+\s+)?(?P<msg>.+)$"
 )
 _NOISY_NGINX_TOKENS = (
@@ -1090,9 +1090,39 @@ def _sender_and_content_tags(sender: str, content: str, current_user: str) -> tu
     return f"[bold {COLOR_SECONDARY}]{safe_sender}[/]", f"[{COLOR_TEXT}]{safe_content}[/]"
 
 
+ARGENTINA_TZ = timezone(timedelta(hours=-3))
+
+
+def format_argentina_time(raw_ts: str, fmt: str = "%H:%M:%S") -> str:
+    """Convert an ISO 8601, Nginx access, or Nginx error timestamp to Argentina time (UTC-3)."""
+    ts = raw_ts.strip()
+    if not ts:
+        return ""
+
+    dt: datetime | None = None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        for pattern in ("%d/%b/%Y:%H:%M:%S %z", "%d/%b/%Y:%H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+            try:
+                dt = datetime.strptime(ts, pattern)
+                break
+            except ValueError:
+                continue
+
+    if dt is not None:
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(ARGENTINA_TZ).strftime(fmt)
+
+    if len(ts) >= 19 and ts[10] in ("T", " "):
+        return ts[11:16] if fmt == "%H:%M" else ts[11:19]
+    return ts
+
+
 def format_chat_message(sender: str, content: str, created_at: str, current_user: str) -> str:
     """Renders a chat message with sober, high-contrast monospace formatting."""
-    time_str = created_at[11:19] if len(created_at) >= 19 else created_at
+    time_str = format_argentina_time(created_at)
     user_tag, msg_text = _sender_and_content_tags(sender, content, current_user)
     return f"[dim {COLOR_MUTED}]{time_str}[/]  {user_tag}  {msg_text}"
 
@@ -1109,7 +1139,7 @@ def format_message_preview(
     raw_content = content.replace("\n", " ").strip()
     limit = max(8, max_len)
     preview = raw_content[:limit] + ("..." if len(raw_content) > limit else "")
-    time_str = created_at[11:16] if len(created_at) >= 16 else ""
+    time_str = format_argentina_time(created_at, fmt="%H:%M") if created_at else ""
     time_tag = f"[dim #666666]{time_str}[/] " if time_str else ""
     sender_tag, content_tag = _sender_and_content_tags(sender[:10], preview, current_user)
     return f"{time_tag}{sender_tag}: {content_tag}"
@@ -1122,7 +1152,7 @@ def format_system_event(text: str) -> str:
 
 def format_section_header(title: str) -> str:
     """Renders a timestamped section divider header for the log console."""
-    ts = datetime.now().strftime("%H:%M:%S")
+    ts = datetime.now(ARGENTINA_TZ).strftime("%H:%M:%S")
     return (
         f"\n[dim {COLOR_DIM}]{ts}[/]  "
         f"[bold {COLOR_INFO}]▸ {escape(title)}[/]\n"
@@ -1439,16 +1469,17 @@ def format_nginx_audit_lines(
             match = _AUDIT_LOG_RE.search(line)
             if match:
                 path = match.group("path")
-                if exclude_health and path.rstrip("/").endswith("/health"):
+                status = int(match.group("status"))
+                if exclude_health and status < 400 and path.rstrip("/").endswith("/health"):
                     skipped_health += 1
                     continue
-
-                status = int(match.group("status"))
                 if not _matches_nginx_query(query=norm_query, raw_lower=lower, status=status):
                     continue
 
                 ts_raw = match.group("ts")
-                time_part = ts_raw.split(":", 1)[1].split()[0] if ":" in ts_raw else ts_raw
+                time_part = format_argentina_time(ts_raw)
+                if time_part == ts_raw and ":" in ts_raw:
+                    time_part = ts_raw.split(":", 1)[1].split()[0]
                 status_color = _http_status_color(status)
                 method = match.group("method")
                 ip = match.group("ip")
@@ -1489,7 +1520,7 @@ def format_nginx_audit_lines(
                 is_err = level != "warn"
                 if not _matches_nginx_query(query=norm_query, raw_lower=lower, is_error=is_err):
                     continue
-                t_part = err_match.group("time")
+                t_part = format_argentina_time(err_match.group("dt"))
                 msg = err_match.group("msg").strip()
                 color = COLOR_WARNING if level == "warn" else COLOR_ERROR
                 tag = "WARN" if level == "warn" else "ERR"

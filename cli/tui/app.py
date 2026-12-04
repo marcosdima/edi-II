@@ -1,3 +1,5 @@
+from typing import Any
+
 from textual.app import App
 from textual.screen import Screen
 
@@ -16,7 +18,7 @@ class ProxyApp(App[None]):
         self,
         initial_view: str = "role",
         initial_user: str = "marcos",
-        initial_screen: Screen[None] | None = None,
+        initial_screen: Screen[Any] | None = None,
     ) -> None:
         super().__init__()
         self.initial_view = initial_view
