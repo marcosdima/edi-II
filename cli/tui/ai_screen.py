@@ -1,8 +1,8 @@
 from typing import Any
 
 import requests
-from rich.markdown import Markdown
 from rich.markup import escape
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -10,7 +10,14 @@ from textual.widgets import Input, Label, RichLog
 
 from ..config import ProxyConfig
 from .base_screen import BaseTUIScreen, CommandSpec
-from .theme import COLOR_DIM, COLOR_MUTED, COLOR_PRIMARY, format_system_event
+from .theme import (
+    COLOR_DIM,
+    COLOR_MUTED,
+    COLOR_PRIMARY,
+    COLOR_TEXT,
+    format_system_event,
+    render_ai_markdown,
+)
 
 
 class AIScreen(BaseTUIScreen):
@@ -22,6 +29,11 @@ class AIScreen(BaseTUIScreen):
         CommandSpec("/temp", "Configurar temperatura de respuesta", args="<0.0-2.0>"),
         CommandSpec("/sys", "Definir system prompt (vacío para resetear)", args="<prompt>"),
         CommandSpec("/info", "Ver proveedor de IA y metadatos del proxy", aliases=("info",)),
+        CommandSpec(
+            "/raw",
+            "Alternar respuestas entre Markdown y .md crudo (Ctrl+T)",
+            aliases=("raw", "md", "/md"),
+        ),
         CommandSpec("/clear", "Limpiar historial de pantalla", aliases=("clear", "cls")),
         CommandSpec("/back", "Volver al menú anterior", aliases=("/exit", "/quit")),
     ]
@@ -29,6 +41,7 @@ class AIScreen(BaseTUIScreen):
     BINDINGS = [
         Binding("escape", "exit_ai", "Back", show=False),
         Binding("ctrl+l", "clear_log", "Clear", show=False),
+        Binding("ctrl+t", "toggle_raw_md", "Raw MD", show=False),
     ]
 
     def __init__(self, config: ProxyConfig | None = None) -> None:
@@ -38,6 +51,8 @@ class AIScreen(BaseTUIScreen):
         self.current_model: str | None = None
         self.temperature: float = 0.7
         self.system_prompt: str | None = None
+        self.raw_ai_markdown: bool = False
+        self._history_entries: list[tuple[str, str, str]] = []
 
     def get_active_model(self) -> str:
         return self.current_model or self.default_model
@@ -51,8 +66,8 @@ class AIScreen(BaseTUIScreen):
         yield self.compose_log_body("ai_log")
         yield self.compose_bottom_panel(
             placeholder="Escribí tu consulta o /help, /model <nombre>, /temp <0.0-2.0>, /sys <prompt>...",
-            status_text=" Escribí / para comandos  •  [Esc] Volver  •  [Ctrl+L] Limpiar  •  Escribí un prompt",
-            compact_status_text=" / Comandos  •  [Esc] Volver  •  [Ctrl+L] Limpiar",
+            status_text=" Escribí / para comandos  •  [Ctrl+T] .md crudo  •  [Esc] Volver  •  [Ctrl+L] Limpiar",
+            compact_status_text=" / Cmds  •  [Ctrl+T] .md  •  [Esc] Volver",
             input_id="ai_input",
             status_id="ai_status",
         )
@@ -91,7 +106,31 @@ class AIScreen(BaseTUIScreen):
         self.app.pop_screen()
 
     def action_clear_log(self) -> None:
+        self._history_entries.clear()
         self.query_one(RichLog).clear()
+
+    def _render_ai_reply(self, log: RichLog, reply: str, tag: str) -> None:
+        if self.raw_ai_markdown:
+            log.write(f"[dim {COLOR_MUTED}](.md crudo)[/]")
+            log.write(Text(reply or "(sin contenido)", style=COLOR_TEXT))
+        else:
+            log.write(render_ai_markdown(reply))
+        log.write(f"  {tag}")
+
+    def action_toggle_raw_md(self) -> None:
+        """Toggle AI replies between rendered Markdown and raw .md source."""
+        self.raw_ai_markdown = not self.raw_ai_markdown
+        log = self.query_one(RichLog)
+        log.clear()
+        for kind, primary, secondary in self._history_entries:
+            if kind == "prompt":
+                log.write(f"\n[bold {COLOR_PRIMARY}]>>> {escape(primary)}[/]")
+            else:
+                self._render_ai_reply(log, primary, secondary)
+        mode_label = ".md crudo ACTIVADO" if self.raw_ai_markdown else "Markdown renderizado"
+        self.query_one("#ai_status", Label).update(
+            f" Vista: {mode_label}  •  [Ctrl+T / /raw] Alternar"
+        )
 
     @work(thread=True)
     def query_ai_worker(self, payload: dict[str, Any]) -> None:
@@ -110,7 +149,7 @@ class AIScreen(BaseTUIScreen):
         if res.status_code == 200:
             data = self.client.safe_json(res)
             resp = data.get("response", {})
-            reply = resp.get("reply", "").strip()
+            reply = str(resp.get("reply") or "").strip()
             latency = resp.get("latency_ms", 0.0)
             is_fallback = resp.get("is_fallback", False)
 
@@ -119,10 +158,9 @@ class AIScreen(BaseTUIScreen):
                 if is_fallback
                 else f"[dim {COLOR_DIM}]({latency} ms)[/]"
             )
-            if reply:
-                log.write(Markdown(reply, code_theme="ansi_dark"))
-            log.write(f"  {tag}")
-            status.update(" [Esc] Volver  •  Listo")
+            self._history_entries.append(("reply", reply, tag))
+            self._render_ai_reply(log, reply, tag)
+            status.update(" [Esc] Volver  •  [Ctrl+T] .md crudo  •  Listo")
         elif res.status_code == 429:
             log.write(format_system_event("HTTP 429: Límite de tasa excedido en Nginx."))
             status.update(" [!] Límite de tasa excedido (429).")
@@ -179,6 +217,9 @@ class AIScreen(BaseTUIScreen):
         elif text.lower() in ("/info", "info"):
             self.fetch_info()
             return
+        elif cmd_lower in ("/raw", "raw", "/md", "md"):
+            self.action_toggle_raw_md()
+            return
         elif text.startswith("/"):
             log.write(
                 format_system_event(
@@ -188,6 +229,7 @@ class AIScreen(BaseTUIScreen):
             return
 
         # Regular AI Query (non-blocking worker)
+        self._history_entries.append(("prompt", text, ""))
         log.write(f"\n[bold {COLOR_PRIMARY}]>>> {escape(text)}[/]")
         status = self.query_one("#ai_status", Label)
         status.update(" [•] Consultando modelo de IA a través del Reverse Proxy...")

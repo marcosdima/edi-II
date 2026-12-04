@@ -1516,4 +1516,84 @@ def test_ai_screen_and_chat_ai_render_markdown():
                 assert "**TLS**" not in rendered
                 assert "## Nginx" not in rendered
 
+                # Toggle to raw .md via /raw
+                inp.value = "/raw"
+                await pilot.press("enter")
+                await pilot.pause()
+                raw_rendered = "\n".join(strip.text for strip in log.lines)
+                assert "## Nginx" in raw_rendered
+                assert "**TLS**" in raw_rendered
+
+                # Toggle back via Ctrl+T
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                back_rendered = "\n".join(strip.text for strip in log.lines)
+                assert "## Nginx" not in back_rendered
+                assert "TLS termination" in back_rendered
+
+    asyncio.run(_test())
+
+
+def test_chat_and_ai_math_brackets_empty_fallback_and_raw_md():
+    """Verify math in brackets, empty/invisible markdown fallback, and /raw toggle in ChatScreen."""
+    from textual.widgets import RichLog
+
+    from cli.tui.theme import render_ai_markdown
+
+    # Reference-only markdown renders blank in Rich; render_ai_markdown must fall back to Text
+    fallback_renderable = render_ai_markdown("[1]: https://example.com")
+    assert getattr(fallback_renderable, "plain", "") == "[1]: https://example.com"
+
+    async def _test():
+        with patch.object(ChatScreen, "api_get") as mock_get:
+            mock_get.return_value = MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "title": "Math Room",
+                    "messages": [
+                        {
+                            "id": 1,
+                            "sender": "ai",
+                            "content": "## Fórmula\n\\[ f(x) = a * x_1 + b \\] y **ok**",
+                            "created_at": "2026-11-12T10:00:00",
+                        },
+                        {
+                            "id": 2,
+                            "sender": "ai",
+                            "content": "   ",
+                            "created_at": "2026-11-12T10:01:00",
+                        },
+                    ],
+                },
+            )
+
+            screen = ChatScreen(conv_id=9, title="Math Room", current_user="marcos")
+            app = ProxyApp(initial_screen=screen)
+            async with app.run_test(size=(90, 24)) as pilot:
+                await pilot.pause()
+                log = screen.query_one(RichLog)
+                rendered = "\n".join(strip.text for strip in log.lines)
+                assert r"\[ f(x) = a * x_1 + b \]" in rendered
+                assert "**ok**" not in rendered
+                assert "ok" in rendered
+                assert "(sin contenido)" in rendered
+
+                # Toggle raw .md via /raw
+                inp = screen.query_one(Input)
+                inp.value = "/raw"
+                await pilot.press("enter")
+                await pilot.pause()
+                raw_view = "\n".join(strip.text for strip in log.lines)
+                assert "## Fórmula" in raw_view
+                assert "**ok**" in raw_view
+                assert r"\[ f(x) = a * x_1 + b \]" in raw_view
+                assert "(.md crudo)" in raw_view
+
+                # Toggle back via Ctrl+T
+                await pilot.press("ctrl+t")
+                await pilot.pause()
+                restored = "\n".join(strip.text for strip in log.lines)
+                assert "## Fórmula" not in restored
+                assert "**ok**" not in restored
+
     asyncio.run(_test())

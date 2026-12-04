@@ -4,8 +4,8 @@ from typing import Any
 
 import requests
 import websockets
-from rich.markdown import Markdown
 from rich.markup import escape
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -17,10 +17,12 @@ from .base_screen import BaseTUIScreen, CommandSpec
 from .theme import (
     COLOR_MUTED,
     COLOR_SECONDARY,
+    COLOR_TEXT,
     format_argentina_time,
     format_chat_message,
     format_status_err,
     format_system_event,
+    render_ai_markdown,
 )
 
 
@@ -40,6 +42,11 @@ class ChatScreen(BaseTUIScreen):
             args="<pregunta>",
             aliases=("ask",),
         ),
+        CommandSpec(
+            "/raw",
+            "Alternar mensajes de IA entre Markdown y .md crudo (Ctrl+T)",
+            aliases=("raw", "md", "/md"),
+        ),
         CommandSpec("/members", "Listar participantes de la sala (servidor)"),
         CommandSpec("/leave", "Salir de esta sala (servidor)"),
         CommandSpec("/back", "Volver al selector de conversaciones", aliases=("/exit", "/quit")),
@@ -48,6 +55,7 @@ class ChatScreen(BaseTUIScreen):
     BINDINGS = [
         Binding("ctrl+r", "refresh", "Refresh", show=False),
         Binding("ctrl+l", "clear_log", "Clear", show=False),
+        Binding("ctrl+t", "toggle_raw_md", "Raw MD", show=False),
         Binding("escape", "exit_chat", "Back", show=False),
     ]
 
@@ -63,6 +71,8 @@ class ChatScreen(BaseTUIScreen):
         self.conv_title = title
         self.current_user = current_user
         self.last_seen_id = 0
+        self.raw_ai_markdown = False
+        self._message_history: list[tuple[str, str, str]] = []
         self._ws_worker: Worker[None] | None = None
 
     def compose(self) -> ComposeResult:
@@ -76,8 +86,8 @@ class ChatScreen(BaseTUIScreen):
         yield self.compose_log_body("message_log")
         yield self.compose_bottom_panel(
             placeholder="Escribí un mensaje o /back, /login <usuario>, /ai <pregunta>, /help...",
-            status_text=" [Esc] Volver  •  [Ctrl+R] Actualizar  •  Escribí / para directivas y comandos",
-            compact_status_text=" [Esc] Volver  •  [Ctrl+R] Act  •  / Comandos",
+            status_text=" [Esc] Volver  •  [Ctrl+R] Actualizar  •  [Ctrl+T] .md crudo  •  / Comandos",
+            compact_status_text=" [Esc] Volver  •  [Ctrl+T] .md  •  / Cmds",
             input_id="chat_input",
             status_id="status_bar",
         )
@@ -107,13 +117,26 @@ class ChatScreen(BaseTUIScreen):
         sender: str,
         content: str,
         created_at: str,
+        *,
+        record: bool = True,
     ) -> None:
-        """Render a chat message, formatting AI replies as Markdown."""
+        """Render a chat message, formatting AI replies as Markdown or raw .md."""
+        if record:
+            self._message_history.append((sender, content, created_at))
         if sender == "ai":
             time_str = format_argentina_time(created_at)
-            log.write(f"[dim {COLOR_MUTED}]{escape(time_str)}[/]  [bold {COLOR_SECONDARY}]ai[/]")
-            if content.strip():
-                log.write(Markdown(content.strip(), code_theme="ansi_dark"))
+            mode_badge = f" [dim {COLOR_MUTED}](.md crudo)[/]" if self.raw_ai_markdown else ""
+            log.write(
+                f"[dim {COLOR_MUTED}]{escape(time_str)}[/]  "
+                f"[bold {COLOR_SECONDARY}]ai[/]{mode_badge}"
+            )
+            cleaned = content.strip()
+            if not cleaned:
+                log.write(Text("(sin contenido)", style=f"dim {COLOR_MUTED}"))
+            elif self.raw_ai_markdown:
+                log.write(Text(cleaned, style=COLOR_TEXT))
+            else:
+                log.write(render_ai_markdown(cleaned))
             return
         log.write(
             format_chat_message(
@@ -122,6 +145,18 @@ class ChatScreen(BaseTUIScreen):
                 created_at=created_at,
                 current_user=self.current_user,
             )
+        )
+
+    def action_toggle_raw_md(self) -> None:
+        """Toggle AI messages between rendered Markdown and raw .md source."""
+        self.raw_ai_markdown = not self.raw_ai_markdown
+        log = self.query_one(RichLog)
+        log.clear()
+        for sender, content, created_at in self._message_history:
+            self._write_message(log, sender, content, created_at, record=False)
+        mode_label = ".md crudo ACTIVADO" if self.raw_ai_markdown else "Markdown renderizado"
+        self.query_one("#status_bar", Label).update(
+            f" Vista IA: {mode_label}  •  [Ctrl+T / /raw] Alternar  •  [Esc] Volver"
         )
 
     @work(exclusive=True, group="ws_listener")
@@ -209,6 +244,7 @@ class ChatScreen(BaseTUIScreen):
 
     def action_clear_log(self) -> None:
         """Clears the local chat log display."""
+        self._message_history.clear()
         log = self.query_one(RichLog)
         log.clear()
         log.write(format_system_event("Pantalla limpiada. Presioná Ctrl+R para recargar."))
@@ -236,13 +272,12 @@ class ChatScreen(BaseTUIScreen):
             m = self.client.safe_json(res)
             msg_id = int(m.get("id", 0))
             if msg_id > self.last_seen_id:
-                formatted = format_chat_message(
+                self._write_message(
+                    log,
                     sender=self.current_user,
                     content=text,
-                    created_at=m.get("created_at", ""),
-                    current_user=self.current_user,
+                    created_at=str(m.get("created_at", "")),
                 )
-                log.write(formatted)
                 self.last_seen_id = max(self.last_seen_id, msg_id)
         elif res.status_code == 200:
             data = self.client.safe_json(res)
@@ -253,7 +288,9 @@ class ChatScreen(BaseTUIScreen):
                 self.query_one("#header_title", Label).update(
                     f"#{self.conv_id} {escape(self.conv_title)}"
                 )
-                log.write(format_system_event(data.get("message", "Título actualizado.")))
+                log.write(
+                    format_system_event(escape(str(data.get("message", "Título actualizado."))))
+                )
             elif directive == "/members":
                 members = [escape(m.get("username", "")) for m in data.get("members", [])]
                 log.write(format_system_event(f"Participantes: {', '.join(members)}"))
@@ -363,6 +400,9 @@ class ChatScreen(BaseTUIScreen):
             return
         if text.lower() == "/clear":
             self.action_clear_log()
+            return
+        if cmd_lower in ("/raw", "raw", "/md", "md"):
+            self.action_toggle_raw_md()
             return
         if text.lower() in ("/refresh", "/poll"):
             self.action_refresh()

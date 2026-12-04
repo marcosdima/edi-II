@@ -1,11 +1,15 @@
 """Minimalist, monochrome terminal theme inspired by Ollama and modern CLI tools."""
 
+import io
 import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+from rich.console import Console
+from rich.markdown import Markdown
 from rich.markup import escape
+from rich.text import Text
 from textual.geometry import Size
 from textual.screen import Screen
 from textual.theme import Theme
@@ -1173,6 +1177,38 @@ def format_argentina_time(raw_ts: str, fmt: str = "%H:%M:%S") -> str:
     if len(ts) >= 19 and ts[10] in ("T", " "):
         return ts[11:16] if fmt == "%H:%M" else ts[11:19]
     return ts
+
+
+_CODE_SPLIT_RE = re.compile(r"(```[\s\S]*?```|`[^`\n]+`)")
+_LATEX_MATH_RE = re.compile(r"\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)")
+
+
+def protect_math_in_markdown(raw_text: str) -> str:
+    """Protect LaTeX bracketed math (\\[...\\], \\(...\\)) outside code spans from Markdown mangling."""
+
+    def _escape_math(match: re.Match[str]) -> str:
+        return re.sub(r"([\\*_`\[\]])", r"\\\1", match.group(0))
+
+    parts = _CODE_SPLIT_RE.split(raw_text)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = _LATEX_MATH_RE.sub(_escape_math, parts[idx])
+    return "".join(parts)
+
+
+def render_ai_markdown(raw_text: str) -> Markdown | Text:
+    """Render AI Markdown safely, protecting math brackets and falling back to plain Text if blank."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return Text("(sin contenido)", style=f"dim {COLOR_MUTED}")
+    try:
+        md = Markdown(protect_math_in_markdown(cleaned), code_theme="ansi_dark")
+        probe = Console(width=80, file=io.StringIO(), no_color=True, highlight=False)
+        probe.print(md)
+        if probe.file.getvalue().strip():  # type: ignore[union-attr]
+            return md
+    except Exception:
+        pass
+    return Text(cleaned, style=COLOR_TEXT)
 
 
 def format_chat_message(sender: str, content: str, created_at: str, current_user: str) -> str:

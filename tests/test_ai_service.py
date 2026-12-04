@@ -140,3 +140,30 @@ def test_generate_upstream_network_error_triggers_fallback(mock_post, client, mo
     resp = res.get_json()["response"]
     assert resp["is_fallback"] is True
     assert "Fallback AI Response - Upstream Provider Unavailable" in resp["reply"]
+
+
+@patch("ai.services.requests.post")
+def test_generate_empty_content_uses_reasoning_or_fallback(mock_post, client, monkeypatch):
+    """Verify empty content falls back to reasoning or deterministic fallback rather than returning ''."""
+    monkeypatch.setenv("AI_API_KEY", "gsk_valid_mock_key")
+    monkeypatch.setenv("AI_OFFLINE_MODE", "false")
+
+    # 1. Empty content with reasoning populated -> uses reasoning text
+    resp_reasoning = MagicMock()
+    resp_reasoning.json.return_value = {
+        "choices": [{"message": {"content": "", "reasoning": "Reasoning answer"}}]
+    }
+    mock_post.return_value = resp_reasoning
+    res1 = client.post("/generate", json={"prompt": "Hi"})
+    assert res1.status_code == 200
+    assert res1.get_json()["response"]["reply"] == "Reasoning answer"
+    assert res1.get_json()["response"]["is_fallback"] is False
+
+    # 2. Both content and reasoning empty -> triggers fallback
+    resp_blank = MagicMock()
+    resp_blank.json.return_value = {"choices": [{"message": {"content": "   ", "reasoning": ""}}]}
+    mock_post.return_value = resp_blank
+    res2 = client.post("/generate", json={"prompt": "Hi"})
+    assert res2.status_code == 200
+    assert res2.get_json()["response"]["is_fallback"] is True
+    assert "Fallback AI Response" in res2.get_json()["response"]["reply"]

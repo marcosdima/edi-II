@@ -149,7 +149,14 @@ class AIService:
             )
             response.raise_for_status()
             data = response.json()
-            reply_text = data["choices"][0]["message"]["content"]
+            msg = data["choices"][0]["message"]
+            reply_text = (msg.get("content") or "").strip()
+            if not reply_text:
+                reasoning_text = (msg.get("reasoning") or "").strip()
+                if reasoning_text:
+                    reply_text = reasoning_text
+                else:
+                    raise ValueError("Empty AI response content")
             elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
             return AIResponse(
