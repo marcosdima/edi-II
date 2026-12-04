@@ -9,6 +9,13 @@ from dotenv import find_dotenv, load_dotenv
 # Ensure .env is loaded
 load_dotenv(find_dotenv(usecwd=True))
 
+RESERVED_CHAT_USERNAMES: frozenset[str] = frozenset({"ai", "system"})
+
+
+def is_reserved_chat_username(username: str) -> bool:
+    """Return True if username is reserved for non-human system/AI identities."""
+    return username.strip().lower() in RESERVED_CHAT_USERNAMES
+
 
 class Colors:
     """ANSI color escape codes for terminal formatting (minimalist monochrome)."""

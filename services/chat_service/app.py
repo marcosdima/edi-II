@@ -2,6 +2,7 @@ import os
 from typing import Any
 
 from chat.extensions import db
+from chat.migrations import migrate_legacy_chat_schema
 from chat.routes import chat_bp
 from chat.services import ConversationService
 from chat.ws import room_broker
@@ -47,6 +48,7 @@ def create_app(database_uri: str | None = None) -> Flask:
                 cursor.execute("PRAGMA foreign_keys=ON;")
                 cursor.close()
 
+        migrate_legacy_chat_schema()
         db.create_all()
 
     app.register_blueprint(chat_bp)

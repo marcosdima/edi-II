@@ -11,7 +11,12 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, RichLog, Static
 
 from ..client import ProxyClient
-from ..config import ProxyConfig, get_proxy_config, parse_new_conversation_args
+from ..config import (
+    ProxyConfig,
+    get_proxy_config,
+    is_reserved_chat_username,
+    parse_new_conversation_args,
+)
 from .base_screen import BaseTUIScreen, CommandSpec
 from .chat_screen import ChatScreen
 from .theme import (
@@ -23,6 +28,7 @@ from .theme import (
     apply_responsive_classes,
     format_dot_matrix,
     format_message_preview,
+    format_status_err,
     format_system_event,
 )
 
@@ -112,7 +118,8 @@ class NewConversationModal(ModalScreen[tuple[str, list[str]] | None]):
                 str(u.get("username", "")).strip().lower()
                 for u in users
                 if u.get("username")
-                and str(u.get("username")).strip().lower() not in (self.current_user, "ai")
+                and str(u.get("username")).strip().lower() != self.current_user
+                and not is_reserved_chat_username(str(u.get("username")))
             ]
         self.app.call_from_thread(self._populate_user_chips, usernames, ok)
 
@@ -543,6 +550,13 @@ class InboxScreen(BaseTUIScreen):
                 log.write(format_system_event("Uso: /register <usuario> [nombre]"))
                 return
             new_user = parts[1].strip().lower()
+            if is_reserved_chat_username(new_user):
+                log.write(
+                    format_status_err(
+                        f"El usuario '{escape(new_user)}' está reservado para el sistema/IA."
+                    )
+                )
+                return
             display_name = " ".join(parts[2:]).strip() or new_user.capitalize()
             self._register_user_worker(new_user, display_name)
             return
@@ -550,7 +564,15 @@ class InboxScreen(BaseTUIScreen):
             if len(parts) < 2:
                 log.write(format_system_event("Uso: /login <usuario>"))
                 return
-            self.current_user = parts[1].lower()
+            target_user = parts[1].strip().lower()
+            if is_reserved_chat_username(target_user):
+                log.write(
+                    format_status_err(
+                        f"No podés iniciar sesión como '{escape(target_user)}' (usuario reservado)."
+                    )
+                )
+                return
+            self.current_user = target_user
             app_state: Any = self.app
             app_state.current_user = self.current_user
             self.query_one("#inbox_user_meta", Label).update(f"usuario: {self.current_user}")

@@ -18,6 +18,7 @@ from ..config import (
     build_proxy_config_from_inputs,
     get_ngrok_domains,
     get_proxy_config,
+    is_reserved_chat_username,
     normalize_ngrok_url,
 )
 from .ai_screen import AIScreen
@@ -760,6 +761,16 @@ class ClientConnectScreen(BaseTUIScreen):
             self.show_toast(
                 "Usuario inválido",
                 "Usá solo letras, números, '.', '_' o '-' (máx. 80 caracteres).",
+                kind="error",
+            )
+            self.query_one("#conn_user", Input).focus()
+            return
+        if is_reserved_chat_username(raw_user):
+            status.update("")
+            status.display = False
+            self.show_toast(
+                "Usuario reservado",
+                f"El usuario '{raw_user}' está reservado para el sistema/IA y no puede iniciar sesión.",
                 kind="error",
             )
             self.query_one("#conn_user", Input).focus()

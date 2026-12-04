@@ -2,7 +2,7 @@ import argparse
 import cmd
 import sys
 
-from .config import Colors, get_proxy_config, parse_simulate_args
+from .config import Colors, get_proxy_config, is_reserved_chat_username, parse_simulate_args
 from .manager import DockerManager
 from .tester import ProxyTester
 from .tui import ProxyApp
@@ -121,6 +121,9 @@ Type {Colors.BOLD}'help'{Colors.RESET} to list available commands. Type {Colors.
             self.tester.test_chat_service()
         else:
             username = parts[0] if parts else "marcos"
+            if is_reserved_chat_username(username):
+                print(Colors.err(f"Username '{username}' is reserved and cannot log in."))
+                return
             ChatView(default_user=username).cmdloop()
 
     def do_ai(self, arg: str) -> None:
@@ -325,6 +328,9 @@ def main() -> int:
     elif args.command == "chat":
         if args.test:
             return 0 if tester.test_chat_service() else 1
+        if is_reserved_chat_username(args.user):
+            print(Colors.err(f"Username '{args.user}' is reserved and cannot log in."))
+            return 1
         ChatView(default_user=args.user).cmdloop()
         return 0
     elif args.command == "ai":

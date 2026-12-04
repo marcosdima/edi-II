@@ -12,13 +12,14 @@ from textual.binding import Binding
 from textual.widgets import Input, Label, RichLog
 from textual.worker import Worker
 
-from ..config import ProxyConfig
+from ..config import ProxyConfig, is_reserved_chat_username
 from .base_screen import BaseTUIScreen, CommandSpec
 from .theme import (
     COLOR_MUTED,
     COLOR_SECONDARY,
     format_argentina_time,
     format_chat_message,
+    format_status_err,
     format_system_event,
 )
 
@@ -340,6 +341,13 @@ class ChatScreen(BaseTUIScreen):
             parts = text.split()
             if len(parts) > 1:
                 new_user = parts[1].strip().lower()
+                if is_reserved_chat_username(new_user):
+                    log.write(
+                        format_status_err(
+                            f"No podés iniciar sesión como '{escape(new_user)}' (usuario reservado)."
+                        )
+                    )
+                    return
                 self.current_user = new_user
                 app_state: Any = self.app
                 app_state.current_user = new_user

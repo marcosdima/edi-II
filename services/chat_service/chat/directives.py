@@ -3,6 +3,7 @@ from typing import Any
 
 from flask import Response, jsonify
 
+from .models import is_reserved_username
 from .services import (
     ChatAIService,
     ConversationService,
@@ -88,6 +89,11 @@ def execute_system_directive(conv_id: int, sender: str, raw_command: str) -> tup
             target_user = arg.split()[0].strip().lower() if arg else ""
             if not target_user:
                 return _directive_error("Usage: /invite <username>")
+            if is_reserved_username(target_user):
+                return _directive_error(
+                    f"Username '{target_user}' is reserved and cannot be invited.",
+                    status_code=403,
+                )
             if not UserService.get_by_username(target_user):
                 return _directive_error(
                     f"User '{target_user}' is not registered. Register before inviting."
@@ -114,30 +120,21 @@ def execute_system_directive(conv_id: int, sender: str, raw_command: str) -> tup
                 return _directive_error("Usage: /ai <question> (or @ai <question>)")
 
             user_msg = MessageService.create_message(
-                conv_id=conv_id, sender=sender, content=f"@ai {arg}"
+                conv_id=conv_id,
+                sender=sender,
+                sender_type="user",
+                content=f"@ai {arg}",
             )
-            user_event = {
-                "type": "chat_message",
-                "id": user_msg.id,
-                "conversation_id": conv_id,
-                "sender": sender,
-                "content": user_msg.content,
-                "created_at": user_msg.created_at.isoformat(),
-            }
+            user_event = {"type": "chat_message", **user_msg.to_dict()}
             room_broker.broadcast(conv_id, user_event)
 
-            UserService.register("ai", display_name="AI Assistant")
-            ParticipantService.add_participant(conv_id, "ai")
             ai_reply = ChatAIService.ask(arg)
-            ai_msg = MessageService.create_message(conv_id=conv_id, sender="ai", content=ai_reply)
-            ai_event = {
-                "type": "chat_message",
-                "id": ai_msg.id,
-                "conversation_id": conv_id,
-                "sender": "ai",
-                "content": ai_msg.content,
-                "created_at": ai_msg.created_at.isoformat(),
-            }
+            ai_msg = MessageService.create_message(
+                conv_id=conv_id,
+                sender_type="ai",
+                content=ai_reply,
+            )
+            ai_event = {"type": "chat_message", **ai_msg.to_dict()}
             room_broker.broadcast(conv_id, ai_event)
 
             return _directive_success(

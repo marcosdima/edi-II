@@ -1,6 +1,6 @@
 from typing import Any
 
-from ..config import Colors, parse_new_conversation_args
+from ..config import Colors, is_reserved_chat_username, parse_new_conversation_args
 from ..tui import ChatScreen, ProxyApp
 from .base import BaseView
 
@@ -140,6 +140,9 @@ class ChatView(BaseView):
         self.prompt = f"{Colors.BOLD}chat [{self.current_user}]>{Colors.RESET} "
 
     def preloop(self) -> None:
+        if is_reserved_chat_username(self.current_user):
+            print(Colors.err(f"Username '{self.current_user}' is reserved and cannot log in."))
+            return
         # Automatically ensure the user exists on entry
         self._ensure_user(self.current_user)
         print(f"\n{Colors.BOLD}─── Chat Inbox ───{Colors.RESET}")
@@ -170,6 +173,9 @@ class ChatView(BaseView):
         username = arg.strip().lower()
         if not username:
             print(Colors.err("Usage: login <username>"))
+            return
+        if is_reserved_chat_username(username):
+            print(Colors.err(f"Username '{username}' is reserved and cannot log in."))
             return
 
         self.current_user = username

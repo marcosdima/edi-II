@@ -443,7 +443,7 @@ def test_system_directive_invite(client):
 
 
 def test_system_directive_ai_and_mention(client):
-    """Verify /ai and @ai persist user question + AI response and add 'ai' participant."""
+    """Verify /ai and @ai persist user + AI messages without registering 'ai' as a user/participant."""
     import json
     from unittest.mock import MagicMock, patch
 
@@ -469,7 +469,11 @@ def test_system_directive_ai_and_mention(client):
     data = res_ai.get_json()
     assert data["directive"] == "/ai"
     assert data["user_message"]["sender"] == "marcos"
+    assert data["user_message"]["sender_type"] == "user"
+    assert data["user_message"]["user_id"] is not None
     assert data["ai_message"]["sender"] == "ai"
+    assert data["ai_message"]["sender_type"] == "ai"
+    assert data["ai_message"]["user_id"] is None
 
     # 2. Online mocked AI response via /ai directive
     mock_http_resp = MagicMock()
@@ -488,6 +492,116 @@ def test_system_directive_ai_and_mention(client):
     # Verify all 4 messages (2 Q&A pairs) are persisted in conversation history
     res_hist = client.get(f"/conversations/{conv_id}/messages")
     assert res_hist.get_json()["message_count"] == 4
+
+    # Verify 'ai' was NOT registered in users or added to /members
+    res_users = client.get("/users")
+    assert [u["username"] for u in res_users.get_json()["users"]] == ["marcos"]
+    res_members = client.post(
+        f"/conversations/{conv_id}/messages",
+        json={"sender": "marcos", "content": "/members"},
+    )
+    assert [m["username"] for m in res_members.get_json()["members"]] == ["marcos"]
+
+
+def test_reserved_ai_identity_blocked_and_legacy_migration(client, tmp_path):
+    """Verify 'ai'/'system' cannot register, join, or post, and legacy DBs migrate cleanly."""
+    import sqlite3
+
+    _register_users(client, "marcos")
+    res_create = client.post(
+        "/conversations", json={"title": "Human Room", "participants": ["marcos"]}
+    )
+    conv_id = res_create.get_json()["conversation_id"]
+
+    for reserved in ("ai", "AI", "system"):
+        assert client.post("/auth/register", json={"username": reserved}).status_code == 403
+        assert client.get(f"/users/{reserved}/conversations").status_code == 403
+        assert (
+            client.post(
+                f"/conversations/{conv_id}/participants", json={"username": reserved}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                f"/conversations/{conv_id}/messages",
+                json={"sender": reserved, "content": "spoof"},
+            ).status_code
+            == 403
+        )
+
+    assert (
+        client.post(
+            "/conversations", json={"title": "Invalid", "participants": ["marcos", "ai"]}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/conversations/{conv_id}/messages",
+            json={"sender": "marcos", "content": "/invite ai"},
+        ).status_code
+        == 403
+    )
+
+    # Legacy SQLite schema migration test
+    legacy_db = tmp_path / "legacy_chat.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY,
+            username VARCHAR(80) NOT NULL UNIQUE,
+            display_name VARCHAR(120) NOT NULL,
+            created_at DATETIME NOT NULL
+        );
+        CREATE TABLE conversations (
+            id INTEGER PRIMARY KEY,
+            title VARCHAR(120) NOT NULL,
+            created_at DATETIME NOT NULL
+        );
+        CREATE TABLE conversation_participants (
+            conversation_id INTEGER NOT NULL,
+            username VARCHAR(80) NOT NULL,
+            joined_at DATETIME NOT NULL,
+            PRIMARY KEY (conversation_id, username)
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL,
+            sender VARCHAR(80) NOT NULL,
+            content TEXT NOT NULL,
+            created_at DATETIME NOT NULL
+        );
+        INSERT INTO users (id, username, display_name, created_at) VALUES
+            (1, 'marcos', 'Marcos', '2026-11-12T10:00:00'),
+            (2, 'ai', 'AI Assistant', '2026-11-12T10:00:00');
+        INSERT INTO conversations (id, title, created_at) VALUES
+            (1, 'Legacy Room', '2026-11-12T10:00:00');
+        INSERT INTO conversation_participants (conversation_id, username, joined_at) VALUES
+            (1, 'marcos', '2026-11-12T10:00:00'),
+            (1, 'ai', '2026-11-12T10:01:00');
+        INSERT INTO messages (id, conversation_id, sender, content, created_at) VALUES
+            (1, 1, 'marcos', '@ai Hola', '2026-11-12T10:01:00'),
+            (2, 1, 'ai', 'Hola Marcos!', '2026-11-12T10:01:05');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    migrated_app = create_app(f"sqlite:///{legacy_db}")
+    migrated_app.config["TESTING"] = True
+    with migrated_app.test_client() as mclient:
+        assert [u["username"] for u in mclient.get("/users").get_json()["users"]] == ["marcos"]
+        assert mclient.get("/users/ai/conversations").status_code == 403
+        msgs = mclient.get("/conversations/1/messages").get_json()["messages"]
+        assert len(msgs) == 2
+        assert msgs[0]["sender"] == "marcos"
+        assert msgs[0]["sender_type"] == "user"
+        assert msgs[0]["user_id"] == 1
+        assert msgs[1]["sender"] == "ai"
+        assert msgs[1]["sender_type"] == "ai"
+        assert msgs[1]["user_id"] is None
 
 
 def test_malformed_payloads_and_invalid_limit(client):

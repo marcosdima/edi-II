@@ -3,6 +3,7 @@ import re
 from flask import Blueprint, jsonify, request
 
 from .directives import execute_system_directive
+from .models import is_reserved_username
 from .services import (
     ConversationService,
     MessageService,
@@ -65,6 +66,13 @@ def register_user():
                 }
             ),
             400,
+        )
+    if is_reserved_username(username):
+        return (
+            jsonify(
+                {"error": f"Username '{username.lower()}' is reserved and cannot be registered."}
+            ),
+            403,
         )
 
     user, was_created = UserService.register(username=username, display_name=display_name)
@@ -161,6 +169,8 @@ def create_conversation():
 def list_user_conversations(username: str):
     """Returns all conversations a user is part of (user's inbox)."""
     clean_user = username.strip().lower()
+    if is_reserved_username(clean_user):
+        return jsonify({"error": f"Username '{clean_user}' is reserved and cannot log in."}), 403
 
     user_participations = ParticipantService.list_user_participations(clean_user)
 
@@ -173,6 +183,7 @@ def list_user_conversations(username: str):
             "last_messages": [
                 {
                     "sender": m.sender,
+                    "sender_type": m.sender_type,
                     "content": m.content,
                     "created_at": m.created_at.isoformat(),
                 }
@@ -215,6 +226,12 @@ def add_participant(conv_id: int):
 
     if not ConversationService.get_by_id(conv_id):
         return jsonify({"error": f"Conversation {conv_id} not found."}), 404
+
+    if is_reserved_username(username):
+        return (
+            jsonify({"error": f"Username '{username}' is reserved and cannot join conversations."}),
+            403,
+        )
 
     if not UserService.get_by_username(username):
         return (
@@ -280,6 +297,12 @@ def post_message(conv_id: int):
     if not sender or not content:
         return jsonify({"error": "'sender' and 'content' are required fields."}), 400
 
+    if is_reserved_username(sender):
+        return (
+            jsonify({"error": f"Sender '{sender}' is reserved for system/AI responses."}),
+            403,
+        )
+
     if not ConversationService.get_by_id(conv_id):
         return jsonify({"error": f"Conversation {conv_id} not found."}), 404
 
@@ -301,15 +324,13 @@ def post_message(conv_id: int):
         return execute_system_directive(conv_id, sender, content)
 
     # Persist chat message via service
-    message = MessageService.create_message(conv_id=conv_id, sender=sender, content=content)
-    event_payload = {
-        "type": "chat_message",
-        "id": message.id,
-        "conversation_id": conv_id,
-        "sender": sender,
-        "content": content,
-        "created_at": message.created_at.isoformat(),
-    }
+    message = MessageService.create_message(
+        conv_id=conv_id,
+        sender=sender,
+        sender_type="user",
+        content=content,
+    )
+    event_payload = {"type": "chat_message", **message.to_dict()}
     room_broker.broadcast(conv_id, event_payload)
 
     return (

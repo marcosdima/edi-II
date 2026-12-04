@@ -4,7 +4,14 @@ import urllib.error
 import urllib.request
 
 from .extensions import db
-from .models import Conversation, Message, Participant, User
+from .models import (
+    SENDER_TYPES,
+    Conversation,
+    Message,
+    Participant,
+    User,
+    is_reserved_username,
+)
 
 
 class UserService:
@@ -12,8 +19,11 @@ class UserService:
 
     @staticmethod
     def register(username: str, display_name: str | None = None) -> tuple[User, bool]:
-        """Registers a user if not exists. Returns (User, was_created)."""
+        """Registers a human user if not exists. Returns (User, was_created)."""
         clean_user = username.strip().lower()
+        if is_reserved_username(clean_user):
+            raise ValueError(f"Username '{clean_user}' is reserved and cannot be registered.")
+
         existing = User.query.filter_by(username=clean_user).first()
         if existing:
             return existing, False
@@ -25,12 +35,15 @@ class UserService:
 
     @staticmethod
     def get_by_username(username: str) -> User | None:
-        """Retrieves user by username."""
-        return User.query.filter_by(username=username.strip().lower()).first()
+        """Retrieves human user by username (never matches reserved system identities)."""
+        clean_user = username.strip().lower()
+        if is_reserved_username(clean_user):
+            return None
+        return User.query.filter_by(username=clean_user).first()
 
     @staticmethod
     def list_users(limit: int = 100) -> list[User]:
-        """Lists registered users."""
+        """Lists registered human users."""
         return User.query.order_by(User.username.asc()).limit(limit).all()
 
 
@@ -41,7 +54,21 @@ class ConversationService:
     def create(title: str, participants: list[str]) -> Conversation:
         """Creates a conversation and associates existing registered participants."""
         clean_names = [username.strip().lower() for username in participants]
-        missing = [name for name in clean_names if not UserService.get_by_username(name)]
+        reserved = [name for name in clean_names if is_reserved_username(name)]
+        if reserved:
+            raise ValueError(
+                f"Reserved username(s) cannot join conversations: {', '.join(reserved)}."
+            )
+
+        users: list[User] = []
+        missing: list[str] = []
+        for name in clean_names:
+            user = UserService.get_by_username(name)
+            if user is None:
+                missing.append(name)
+            else:
+                users.append(user)
+
         if missing:
             raise ValueError(
                 f"Unregistered user(s): {', '.join(missing)}. Register before creating a conversation."
@@ -55,8 +82,8 @@ class ConversationService:
         if not clean_title:
             conversation.title = f"Conver #{conversation.id}"
 
-        for clean_name in clean_names:
-            db.session.add(Participant(conversation_id=conversation.id, username=clean_name))
+        for user in users:
+            db.session.add(Participant(conversation_id=conversation.id, user_id=user.id))
 
         db.session.commit()
         return conversation
@@ -88,15 +115,15 @@ class ParticipantService:
 
     @staticmethod
     def add_participant(conv_id: int, username: str) -> Participant:
-        """Adds a user to a conversation if not already present."""
+        """Adds a human user to a conversation if not already present."""
         clean_name = username.strip().lower()
-        UserService.register(clean_name)
+        user, _ = UserService.register(clean_name)
 
-        existing = Participant.query.filter_by(conversation_id=conv_id, username=clean_name).first()
+        existing = Participant.query.filter_by(conversation_id=conv_id, user_id=user.id).first()
         if existing:
             return existing
 
-        participant = Participant(conversation_id=conv_id, username=clean_name)
+        participant = Participant(conversation_id=conv_id, user_id=user.id)
         db.session.add(participant)
         db.session.commit()
         return participant
@@ -104,9 +131,10 @@ class ParticipantService:
     @staticmethod
     def remove_participant(conv_id: int, username: str) -> bool:
         """Removes a participant from a conversation."""
-        participant = Participant.query.filter_by(
-            conversation_id=conv_id, username=username.strip().lower()
-        ).first()
+        user = UserService.get_by_username(username)
+        if not user:
+            return False
+        participant = Participant.query.filter_by(conversation_id=conv_id, user_id=user.id).first()
         if not participant:
             return False
 
@@ -116,11 +144,12 @@ class ParticipantService:
 
     @staticmethod
     def is_participant(conv_id: int, username: str) -> bool:
-        """Checks if a user is an active participant in a conversation."""
+        """Checks if a human user is an active participant in a conversation."""
+        user = UserService.get_by_username(username)
+        if not user:
+            return False
         return (
-            Participant.query.filter_by(
-                conversation_id=conv_id, username=username.strip().lower()
-            ).first()
+            Participant.query.filter_by(conversation_id=conv_id, user_id=user.id).first()
             is not None
         )
 
@@ -135,9 +164,12 @@ class ParticipantService:
 
     @staticmethod
     def list_user_participations(username: str) -> list[Participant]:
-        """Lists all conversation participations for a user, ordered by creation date."""
+        """Lists all conversation participations for a human user, ordered by creation date."""
+        user = UserService.get_by_username(username)
+        if not user:
+            return []
         return (
-            Participant.query.filter_by(username=username.strip().lower())
+            Participant.query.filter_by(user_id=user.id)
             .join(Conversation)
             .order_by(Conversation.created_at.desc())
             .all()
@@ -148,12 +180,35 @@ class MessageService:
     """Business service handling chat message storage and retrieval."""
 
     @staticmethod
-    def create_message(conv_id: int, sender: str, content: str) -> Message:
-        """Persists a new chat message to a conversation."""
+    def create_message(
+        conv_id: int,
+        content: str,
+        *,
+        sender: str = "",
+        user_id: int | None = None,
+        sender_type: str = "user",
+    ) -> Message:
+        """Persists a user or non-human ('ai'/'system') message to a conversation."""
+        clean_type = sender_type.strip().lower()
+        if clean_type not in SENDER_TYPES:
+            raise ValueError(f"Invalid sender_type '{sender_type}'.")
+
+        resolved_user_id: int | None = None
+        if clean_type == "user":
+            user = (
+                db.session.get(User, user_id)
+                if user_id is not None
+                else UserService.get_by_username(sender)
+            )
+            if user is None:
+                raise ValueError(f"Unknown user '{sender}' for user message.")
+            resolved_user_id = user.id
+
         message = Message(
             conversation_id=conv_id,
-            sender=sender.strip().lower(),
             content=content,
+            user_id=resolved_user_id,
+            sender_type=clean_type,
         )
         db.session.add(message)
         db.session.commit()

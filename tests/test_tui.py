@@ -245,6 +245,15 @@ def test_inbox_screen_actions():
                 inp.value = "/"
                 await pilot.press("enter")
 
+                # Reserved usernames cannot log in or register
+                mock_post.reset_mock()
+                inp.value = "/login ai"
+                await pilot.press("enter")
+                assert screen.current_user == "marcos"
+                inp.value = "/register ai"
+                await pilot.press("enter")
+                mock_post.assert_not_called()
+
                 # Test switching user with /login
                 inp.value = "/login profe"
                 await pilot.press("enter")
@@ -434,6 +443,11 @@ def test_chat_screen_login_non_participant_returns_to_inbox():
                 assert isinstance(app.screen, ChatScreen)
 
                 inp = chat.query_one(Input)
+                inp.value = "/login ai"
+                await pilot.press("enter")
+                await pilot.pause()
+                assert chat.current_user == "marcos"
+
                 inp.value = "/login intruder"
                 await pilot.press("enter")
                 await pilot.pause()
@@ -815,7 +829,18 @@ def test_client_connect_ngrok_env_missing_shows_toast(monkeypatch, tmp_path):
             toast = screen.query_one(ExpandableToast)
             assert toast.toast_title == "NGROK_DOMAINS no configurado"
 
+    async def _test_reserved_user():
+        screen = ClientConnectScreen()
+        app = ProxyApp(initial_screen=screen)
+        async with app.run_test(size=(90, 28)) as pilot:
+            screen.query_one("#conn_user", Input).value = "ai"
+            await pilot.pause()
+            await pilot.click("#btn_connect")
+            await pilot.pause()
+            assert screen.query_one(ExpandableToast).toast_title == "Usuario reservado"
+
     asyncio.run(_test())
+    asyncio.run(_test_reserved_user())
 
 
 def test_client_connect_error_shows_expandable_toast(monkeypatch, tmp_path):
