@@ -15,7 +15,25 @@ Una herramienta **CLI / TUI** (`cli.py`) permite administrar el stack Docker, ej
 
 ## Instalación
 
-Requisitos: Docker con Docker Compose (`docker compose`) y Python 3.12+.
+Requisitos: Python 3.12+ (3.10+ soportado) y Docker con Docker Compose (`docker compose`, necesario para el modo Servidor).
+
+Instalación automática (crea `.venv`, actualiza `pip`, instala dependencias y genera `.env` si falta):
+
+```bash
+# Linux / WSL / Git Bash en Windows (agregá --dev para incluir pytest, ruff y pyright)
+./scripts/setup.sh
+```
+
+En Windows nativo (PowerShell o CMD):
+
+```powershell
+# PowerShell (agregá -Dev para herramientas de desarrollo)
+.\scripts\setup-windows.ps1
+# o desde CMD:
+scripts\setup-windows.bat
+```
+
+Instalación manual:
 
 ```bash
 pip install -r requirements.txt
