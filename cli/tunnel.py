@@ -168,9 +168,14 @@ class NgrokTunnelManager:
         self.stop()
         self.cleanup_orphans()
 
+        cmd = [ngrok_bin, "http", target_url, "--log=stdout", "--log-format=json"]
+        static_domain = os.getenv("NGROK_DOMAIN", "").strip()
+        if static_domain:
+            cmd.extend(["--url", static_domain])
+
         try:
             proc = subprocess.Popen(
-                [ngrok_bin, "http", target_url, "--log=stdout", "--log-format=json"],
+                cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

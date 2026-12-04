@@ -420,3 +420,22 @@ def test_ngrok_tunnel_manager_lifecycle():
         mock_proc.terminate.assert_called_once()
         assert mgr.is_running is False
         assert mgr.public_url == ""
+
+    # Static domain from NGROK_DOMAIN is passed via --url
+    fake_stdout_domain = io.StringIO(
+        '{"lvl":"info","msg":"started tunnel","url":"https://edi2-demo.ngrok-free.app"}\n'
+    )
+    mock_proc_domain = MagicMock(stdout=fake_stdout_domain)
+    mock_proc_domain.poll.return_value = None
+    with (
+        patch.dict("os.environ", {"NGROK_DOMAIN": "edi2-demo.ngrok-free.app"}),
+        patch.object(mgr, "find_binary", return_value="/usr/local/bin/ngrok"),
+        patch("cli.tunnel.subprocess.Popen", return_value=mock_proc_domain) as mock_popen,
+        patch("cli.tunnel._extract_ngrok_url_from_api", return_value=""),
+    ):
+        ok, url, _ = mgr.start("https://localhost:443", timeout=2.0)
+        assert ok is True
+        assert url == "https://edi2-demo.ngrok-free.app"
+        popen_cmd = mock_popen.call_args.args[0]
+        assert "--url" in popen_cmd and "edi2-demo.ngrok-free.app" in popen_cmd
+        mgr.stop()
