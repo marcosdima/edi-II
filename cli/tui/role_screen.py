@@ -39,7 +39,7 @@ class RoleSelectScreen(Screen[None]):
                 classes="role-big-btn",
             )
             yield Button(
-                "CLIENTE\n\nConectarse a un servidor\nya levantado",
+                "CLIENTE\n\nConectarse a un servidor",
                 id="btn_client",
                 classes="role-big-btn",
             )
