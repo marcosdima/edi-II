@@ -131,6 +131,7 @@ class ServerScreen(BaseTUIScreen):
         self.tunnel = NgrokTunnelManager()
         self._tunnel_lock = threading.Lock()
         self._tunnel_busy = False
+        self._tunnel_active = False
         self._step_lock = threading.Lock()
         self._step_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -296,6 +297,7 @@ class ServerScreen(BaseTUIScreen):
     def _ui_tunnel_ready(self, pub_url: str) -> None:
         if not self.is_mounted:
             return
+        self._tunnel_active = True
         self._ui_set_tunnel_card("TÚNEL ACTIVO", f"{pub_url} (click para cerrar)", active=True)
         self._ui_set_copy_cmd(pub_url)
         self.app.copy_to_clipboard(pub_url)
@@ -304,6 +306,7 @@ class ServerScreen(BaseTUIScreen):
     def _ui_tunnel_closed(self) -> None:
         if not self.is_mounted:
             return
+        self._tunnel_active = False
         self._ui_set_tunnel_card("TÚNEL INTERNET", "Publicar proxy con ngrok", False)
         self.query_one("#server_copy_bar", CopyCommandBar).clear_command()
 
@@ -419,7 +422,7 @@ class ServerScreen(BaseTUIScreen):
                 "Publicar proxy con ngrok",
                 False,
             )
-            self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok cerrado."))
+            self._safe_ui(self._ui_write_log, format_status_ok("Túnel ngrok apagado."))
         self._run_compose(
             "Deteniendo stack Docker (down)",
             ["down"],
@@ -435,12 +438,21 @@ class ServerScreen(BaseTUIScreen):
             self._tunnel_busy = True
 
         try:
-            if self.tunnel.is_running:
+            if self.tunnel.is_running or self._tunnel_active:
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_section_header("Cerrando Túnel Público a Internet (ngrok)"),
+                )
                 self.tunnel.stop()
+                self.tunnel.cleanup_orphans()
+                self._tunnel_active = False
                 self._safe_ui(self._ui_tunnel_closed)
-                self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok cerrado."))
-                self._set_log_badge("TÚNEL CERRADO  •  [Ctrl+L] Limpiar", COLOR_MUTED)
-                self._safe_ui(self._ui_set_status, " Túnel ngrok cerrado.  •  [Esc] Volver")
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_status_ok("Túnel ngrok apagado correctamente."),
+                )
+                self._set_log_badge("TÚNEL APAGADO  •  [Ctrl+L] Limpiar", COLOR_MUTED)
+                self._safe_ui(self._ui_set_status, " Túnel ngrok apagado.  •  [Esc] Volver")
                 return
 
             self._safe_ui(
@@ -525,6 +537,12 @@ class ServerScreen(BaseTUIScreen):
                     )
                 self._set_log_badge("ERROR NGROK  •  [Ctrl+L] Limpiar", COLOR_ERROR)
                 self._safe_ui(self._ui_set_status, " Error al abrir túnel ngrok.")
+        except Exception as err:
+            self._safe_ui(
+                self._ui_write_log,
+                format_status_err(f"Error inesperado con ngrok: {escape(str(err))}"),
+            )
+            self._set_log_badge("ERROR NGROK  •  [Ctrl+L] Limpiar", COLOR_ERROR)
         finally:
             with self._tunnel_lock:
                 self._tunnel_busy = False

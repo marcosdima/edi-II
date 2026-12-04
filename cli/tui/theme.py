@@ -910,6 +910,16 @@ Screen.-short #connect_panel {
     padding: 0 2;
 }
 
+Screen.-short #connect_panel > .modal-buttons {
+    margin-top: 0;
+}
+
+Screen.-short #connect_panel .tui-input {
+    height: 1;
+    border: none;
+    padding: 0 1;
+}
+
 #connect_panel > .modal-title {
     margin-bottom: 0;
 }
@@ -941,18 +951,27 @@ Screen.-short #connect_panel {
     height: auto;
 }
 
+.connect-col-parts {
+    width: 20;
+    height: auto;
+    padding-left: 1;
+}
+
 Screen.-xs .connect-row {
     layout: vertical;
 }
 
 Screen.-xs .connect-col-wide,
-Screen.-xs .connect-col-narrow {
+Screen.-xs .connect-col-narrow,
+Screen.-xs .connect-col-parts {
     width: 100%;
     padding-right: 0;
+    padding-left: 0;
 }
 
 #conn_mode,
 #conn_ngrok_domain,
+#conn_ngrok_parts,
 #conn_country {
     width: 100%;
     height: auto;
@@ -981,6 +1000,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode > SelectCurrent,
 #conn_ngrok_domain > SelectCurrent,
+#conn_ngrok_parts > SelectCurrent,
 #conn_country > SelectCurrent {
     background: #0c0c0c;
     border: solid #262626;
@@ -989,6 +1009,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode:focus > SelectCurrent,
 #conn_ngrok_domain:focus > SelectCurrent,
+#conn_ngrok_parts:focus > SelectCurrent,
 #conn_country:focus > SelectCurrent {
     border: solid #525252;
     background: #121212;
@@ -996,6 +1017,7 @@ Screen.-xs .connect-col-narrow {
 
 #conn_mode > SelectOverlay,
 #conn_ngrok_domain > SelectOverlay,
+#conn_ngrok_parts > SelectOverlay,
 #conn_country > SelectOverlay {
     width: 100%;
     max-height: 10;

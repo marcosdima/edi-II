@@ -4,6 +4,7 @@ import json
 import os
 import queue
 import shutil
+import signal
 import socket
 import subprocess
 import threading
@@ -117,6 +118,43 @@ class NgrokTunnelManager:
             return "", detail or line, "error"
         return "", "", lvl
 
+    @staticmethod
+    def _find_managed_pids() -> list[int]:
+        """Return PIDs of running ngrok agents started with our JSON-log signature."""
+        proc_dir = Path("/proc")
+        if not proc_dir.is_dir():
+            return []
+        pids: list[int] = []
+        my_pid = os.getpid()
+        for entry in proc_dir.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid <= 1 or pid == my_pid:
+                continue
+            try:
+                raw_cmd = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            cmd = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+            if "ngrok" in cmd and "http" in cmd and "--log-format=json" in cmd:
+                pids.append(pid)
+        return pids
+
+    def cleanup_orphans(self) -> None:
+        """Terminate any stray ngrok agents left over from previous runs."""
+        for pid in self._find_managed_pids():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        time.sleep(0.1)
+        for pid in self._find_managed_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
     def start(self, target_url: str, timeout: float = 12.0) -> tuple[bool, str, str]:
         """Start ngrok pointing at target_url and wait for its public HTTPS URL."""
         with self._lock:
@@ -128,6 +166,7 @@ class NgrokTunnelManager:
             return False, "", "No se encontró 'ngrok' instalado en el sistema."
 
         self.stop()
+        self.cleanup_orphans()
 
         try:
             proc = subprocess.Popen(
@@ -217,10 +256,10 @@ class NgrokTunnelManager:
         if proc.poll() is None:
             try:
                 proc.terminate()
-                proc.wait(timeout=3)
+                proc.wait(timeout=1.5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=2)
+                proc.wait(timeout=1.5)
             except OSError:
                 pass
         if proc.stdout is not None:

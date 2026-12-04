@@ -56,6 +56,11 @@ NGROK_DOMAIN_OPTIONS: list[tuple[str, str]] = [
     (".ngrok-free.app", "ngrok-free.app"),
 ]
 
+NGROK_PARTS_OPTIONS: list[tuple[str, str]] = [
+    ("3 palabras", "3"),
+    ("5 partes (ID)", "5"),
+]
+
 
 def _local_default_url() -> str:
     """Return the local HTTPS URL for the configured local proxy port."""
@@ -132,14 +137,15 @@ def load_last_connection() -> dict[str, str]:
         return {
             str(k): str(v)
             for k, v in data.items()
-            if k in ("mode", "ngrok_domain", "url", "user", "country") and isinstance(v, str)
+            if k in ("mode", "ngrok_domain", "ngrok_parts", "url", "user", "country")
+            and isinstance(v, str)
         }
     except (OSError, ValueError):
         return {}
 
 
 def save_last_connection(
-    *, mode: str, ngrok_domain: str, url: str, user: str, country: str
+    *, mode: str, ngrok_domain: str, ngrok_parts: str, url: str, user: str, country: str
 ) -> None:
     """Persist the last used client connection form values to disk."""
     if not url.strip():
@@ -149,6 +155,7 @@ def save_last_connection(
         payload = {
             "mode": mode,
             "ngrok_domain": ngrok_domain,
+            "ngrok_parts": ngrok_parts,
             "url": url.strip(),
             "user": user.strip().lower(),
             "country": country.strip().upper() or "AR",
@@ -237,6 +244,14 @@ class ClientConnectScreen(BaseTUIScreen):
                     )
                     break
         is_ngrok = default_mode == "ngrok"
+        initial_parts = split_ngrok_id(default_url_value) if is_ngrok else ["", "", "", "", ""]
+        saved_parts = self._saved_form.get("ngrok_parts", "")
+        if saved_parts in ("3", "5"):
+            default_parts_count = saved_parts
+        elif sum(1 for p in initial_parts if p) >= 4:
+            default_parts_count = "5"
+        else:
+            default_parts_count = "3"
         with Vertical(id="connect_wrapper"):
             with Vertical(id="connect_panel"):
                 yield Label("CONECTAR AL SERVIDOR", classes="modal-title")
@@ -245,42 +260,15 @@ class ClientConnectScreen(BaseTUIScreen):
                     classes="modal-hint",
                 )
 
-                yield Label("Destino", classes="modal-label")
-                yield Select(
-                    CONNECTION_MODE_OPTIONS,
-                    value=default_mode,
-                    allow_blank=False,
-                    id="conn_mode",
-                )
-
                 with Horizontal(classes="connect-row"):
                     with Vertical(classes="connect-col-wide"):
-                        yield Label(
-                            "Subdominio ngrok (partes sin guiones)"
-                            if is_ngrok
-                            else "URL / Host del servidor",
-                            id="conn_url_label",
-                            classes="modal-label",
+                        yield Label("Destino", classes="modal-label")
+                        yield Select(
+                            CONNECTION_MODE_OPTIONS,
+                            value=default_mode,
+                            allow_blank=False,
+                            id="conn_mode",
                         )
-                        yield Input(
-                            value=default_url_value,
-                            placeholder="ej. https://localhost",
-                            classes="tui-input",
-                            id="conn_url",
-                        )
-                        initial_parts = (
-                            split_ngrok_id(default_url_value) if is_ngrok else ["", "", "", "", ""]
-                        )
-                        with Horizontal(id="ngrok_parts_row"):
-                            for part_idx in range(5):
-                                yield Input(
-                                    value=initial_parts[part_idx],
-                                    placeholder="xxxx" if part_idx == 0 else "xxx",
-                                    classes="tui-input ngrok-part-input",
-                                    id=f"ngrok_part_{part_idx}",
-                                )
-                                if part_idx < 4:
-                                    yield Label("-", classes="ngrok-sep")
                     with Vertical(id="conn_domain_col", classes="connect-col-narrow"):
                         yield Label("Dominio ngrok", classes="modal-label")
                         yield Select(
@@ -289,6 +277,43 @@ class ClientConnectScreen(BaseTUIScreen):
                             allow_blank=False,
                             id="conn_ngrok_domain",
                         )
+                    with Vertical(id="conn_parts_col", classes="connect-col-parts"):
+                        yield Label("Formato", classes="modal-label")
+                        yield Select(
+                            NGROK_PARTS_OPTIONS,
+                            value=default_parts_count,
+                            allow_blank=False,
+                            id="conn_ngrok_parts",
+                        )
+
+                yield Label(
+                    "Subdominio ngrok (partes sin guiones)"
+                    if is_ngrok
+                    else "URL / Host del servidor",
+                    id="conn_url_label",
+                    classes="modal-label",
+                )
+                yield Input(
+                    value=default_url_value,
+                    placeholder="ej. https://localhost",
+                    classes="tui-input",
+                    id="conn_url",
+                )
+                with Horizontal(id="ngrok_parts_row"):
+                    for part_idx in range(5):
+                        ph = (
+                            f"palabra {part_idx + 1}"
+                            if default_parts_count == "3"
+                            else ("xxxx" if part_idx == 0 else "xxx")
+                        )
+                        yield Input(
+                            value=initial_parts[part_idx],
+                            placeholder=ph,
+                            classes="tui-input ngrok-part-input",
+                            id=f"ngrok_part_{part_idx}",
+                        )
+                        if part_idx < 4:
+                            yield Label("-", id=f"ngrok_sep_{part_idx}", classes="ngrok-sep")
 
                 yield Label("Usuario", classes="modal-label")
                 yield Input(
@@ -322,8 +347,24 @@ class ClientConnectScreen(BaseTUIScreen):
         mode_val = self.query_one("#conn_mode", Select).value
         return str(mode_val).strip().lower() if isinstance(mode_val, str) else "localhost"
 
+    def _selected_ngrok_parts_count(self) -> int:
+        val = self.query_one("#conn_ngrok_parts", Select).value
+        return 5 if str(val).strip() == "5" else 3
+
     def _ngrok_parts_inputs(self) -> list[Input]:
         return [self.query_one(f"#ngrok_part_{i}", Input) for i in range(5)]
+
+    def _apply_ngrok_parts_visibility(self) -> None:
+        count = self._selected_ngrok_parts_count()
+        for idx in range(5):
+            inp = self.query_one(f"#ngrok_part_{idx}", Input)
+            inp.display = idx < count
+            if count == 3:
+                inp.placeholder = f"palabra {idx + 1}"
+            else:
+                inp.placeholder = "xxxx" if idx == 0 else "xxx"
+        for sep_idx in range(4):
+            self.query_one(f"#ngrok_sep_{sep_idx}", Label).display = sep_idx < (count - 1)
 
     def _set_ngrok_parts(self, parts: list[str]) -> None:
         self._syncing_ngrok = True
@@ -334,8 +375,9 @@ class ClientConnectScreen(BaseTUIScreen):
             self._syncing_ngrok = False
 
     def _sync_url_from_ngrok_parts(self) -> None:
+        count = self._selected_ngrok_parts_count()
         joined = "-".join(
-            inp.value.strip() for inp in self._ngrok_parts_inputs() if inp.value.strip()
+            inp.value.strip() for inp in self._ngrok_parts_inputs()[:count] if inp.value.strip()
         )
         self._syncing_ngrok = True
         try:
@@ -352,6 +394,7 @@ class ClientConnectScreen(BaseTUIScreen):
         url_input = self.query_one("#conn_url", Input)
         parts_row = self.query_one("#ngrok_parts_row", Horizontal)
         domain_col = self.query_one("#conn_domain_col", Vertical)
+        parts_col = self.query_one("#conn_parts_col", Vertical)
         current_val = url_input.value.strip()
 
         if mode == "ngrok":
@@ -359,6 +402,8 @@ class ClientConnectScreen(BaseTUIScreen):
             url_input.display = False
             parts_row.display = True
             domain_col.display = True
+            parts_col.display = True
+            self._apply_ngrok_parts_visibility()
             if current_val.startswith(
                 ("https://localhost", "http://localhost", "https://127.0.0.1")
             ):
@@ -376,6 +421,7 @@ class ClientConnectScreen(BaseTUIScreen):
             url_input.display = True
             parts_row.display = False
             domain_col.display = False
+            parts_col.display = False
             url_label.update("URL / Host del servidor")
             url_input.placeholder = "ej. https://localhost"
             if not current_val or ("://" not in current_val and "." not in current_val):
@@ -386,6 +432,7 @@ class ClientConnectScreen(BaseTUIScreen):
             url_input.display = True
             parts_row.display = False
             domain_col.display = False
+            parts_col.display = False
             url_label.update("URL / Host del servidor")
             url_input.placeholder = "ej. https://mi-servidor.com:8443"
             if current_val == _local_default_url():
@@ -426,6 +473,7 @@ class ClientConnectScreen(BaseTUIScreen):
         if input_id.startswith("ngrok_part_"):
             idx = int(input_id.rsplit("_", 1)[1])
             val = event.value
+            max_idx = self._selected_ngrok_parts_count() - 1
             if "-" in val or "://" in val or ".ngrok" in val:
                 if val.endswith("-") and val.count("-") == 1 and "://" not in val:
                     self._syncing_ngrok = True
@@ -435,21 +483,51 @@ class ClientConnectScreen(BaseTUIScreen):
                         self._syncing_ngrok = False
                     self._sync_url_from_ngrok_parts()
                     self._refresh_preview()
-                    if idx < 4:
+                    if idx < max_idx:
                         self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
                     return
+                if ".ngrok-free.app" in val.lower():
+                    self._syncing_ngrok = True
+                    try:
+                        self.query_one("#conn_ngrok_domain", Select).value = "ngrok-free.app"
+                    finally:
+                        self._syncing_ngrok = False
+                elif ".ngrok-free.dev" in val.lower():
+                    self._syncing_ngrok = True
+                    try:
+                        self.query_one("#conn_ngrok_domain", Select).value = "ngrok-free.dev"
+                    finally:
+                        self._syncing_ngrok = False
                 parts = split_ngrok_id(val)
+                non_empty = [p for p in parts if p]
+                target_count = "5" if len(non_empty) >= 4 else "3"
+                if str(self._selected_ngrok_parts_count()) != target_count:
+                    self._syncing_ngrok = True
+                    try:
+                        self.query_one("#conn_ngrok_parts", Select).value = target_count
+                    finally:
+                        self._syncing_ngrok = False
+                    self._apply_ngrok_parts_visibility()
                 self._set_ngrok_parts(parts)
                 self._sync_url_from_ngrok_parts()
                 self._refresh_preview()
-                next_idx = min(4, sum(1 for p in parts if p))
+                next_idx = min(int(target_count) - 1, len(non_empty))
                 self.query_one(f"#ngrok_part_{next_idx}", Input).focus()
                 return
             self._sync_url_from_ngrok_parts()
             self._refresh_preview()
         elif input_id == "conn_url":
             if self._selected_mode() == "ngrok":
-                self._set_ngrok_parts(split_ngrok_id(event.value))
+                parts = split_ngrok_id(event.value)
+                non_empty = [p for p in parts if p]
+                if len(non_empty) >= 4 and self._selected_ngrok_parts_count() != 5:
+                    self._syncing_ngrok = True
+                    try:
+                        self.query_one("#conn_ngrok_parts", Select).value = "5"
+                    finally:
+                        self._syncing_ngrok = False
+                    self._apply_ngrok_parts_visibility()
+                self._set_ngrok_parts(parts)
             self._refresh_preview()
         else:
             super().on_input_changed(event)
@@ -458,10 +536,11 @@ class ClientConnectScreen(BaseTUIScreen):
         focused = self.app.focused
         if isinstance(focused, Input) and (focused.id or "").startswith("ngrok_part_"):
             idx = int((focused.id or "0").rsplit("_", 1)[1])
+            max_idx = self._selected_ngrok_parts_count() - 1
             if event.character in ("-", " ", "."):
                 event.prevent_default()
                 event.stop()
-                if idx < 4:
+                if idx < max_idx:
                     self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
                 return
             if event.key == "backspace" and focused.value == "" and idx > 0:
@@ -474,7 +553,11 @@ class ClientConnectScreen(BaseTUIScreen):
                 event.stop()
                 self.query_one(f"#ngrok_part_{idx - 1}", Input).focus()
                 return
-            if event.key == "right" and focused.cursor_position >= len(focused.value) and idx < 4:
+            if (
+                event.key == "right"
+                and focused.cursor_position >= len(focused.value)
+                and idx < max_idx
+            ):
                 event.prevent_default()
                 event.stop()
                 self.query_one(f"#ngrok_part_{idx + 1}", Input).focus()
@@ -482,9 +565,16 @@ class ClientConnectScreen(BaseTUIScreen):
         super().on_key(event)
 
     def on_select_changed(self, event: Select.Changed) -> None:
+        if self._syncing_ngrok:
+            return
         if event.select.id == "conn_mode":
             self._apply_mode_ui(self._selected_mode())
             self._refresh_preview()
+        elif event.select.id == "conn_ngrok_parts":
+            self._apply_ngrok_parts_visibility()
+            if self._selected_mode() == "ngrok":
+                self._sync_url_from_ngrok_parts()
+                self._refresh_preview()
         elif event.select.id in ("conn_ngrok_domain", "conn_country"):
             self._refresh_preview()
 
@@ -505,6 +595,7 @@ class ClientConnectScreen(BaseTUIScreen):
         try:
             mode = self._selected_mode()
             ngrok_domain = self._selected_ngrok_domain()
+            ngrok_parts = str(self._selected_ngrok_parts_count())
             raw_url = self.query_one("#conn_url", Input).value.strip()
             username = self.query_one("#conn_user", Input).value.strip().lower()
             country_val = self.query_one("#conn_country", Select).value
@@ -512,6 +603,7 @@ class ClientConnectScreen(BaseTUIScreen):
             save_last_connection(
                 mode=mode,
                 ngrok_domain=ngrok_domain,
+                ngrok_parts=ngrok_parts,
                 url=raw_url,
                 user=username,
                 country=country,

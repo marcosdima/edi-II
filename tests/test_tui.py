@@ -676,13 +676,26 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
             assert url_input.value == ""
             assert screen.query_one("#ngrok_parts_row").display is True
             assert screen.query_one("#conn_domain_col").display is True
+            assert screen.query_one("#conn_parts_col").display is True
             assert domain_select.value == "ngrok-free.dev"
+            assert screen.query_one("#conn_ngrok_parts", Select).value == "3"
+            assert screen.query_one("#ngrok_part_3", Input).display is False
             assert url_input.display is False
 
-            # Paste or type full 5-part ngrok ID into part 0 -> splits across 5 inputs
+            # Type 3-word ngrok subdomain (e.g. marrow-tidbit-underline)
             part0 = screen.query_one("#ngrok_part_0", Input)
+            part0.value = "marrow-tidbit-underline"
+            await pilot.pause()
+            assert part0.value == "marrow"
+            assert screen.query_one("#ngrok_part_1", Input).value == "tidbit"
+            assert screen.query_one("#ngrok_part_2", Input).value == "underline"
+            assert "https://marrow-tidbit-underline.ngrok-free.dev/api/..." in str(preview.content)
+
+            # Paste or type full 5-part ngrok ID into part 0 -> auto-switches to 5 inputs
             part0.value = "24a1-181-45-120-8"
             await pilot.pause()
+            assert screen.query_one("#conn_ngrok_parts", Select).value == "5"
+            assert screen.query_one("#ngrok_part_4", Input).display is True
             assert part0.value == "24a1"
             assert screen.query_one("#ngrok_part_1", Input).value == "181"
             assert screen.query_one("#ngrok_part_4", Input).value == "8"
@@ -1246,6 +1259,8 @@ def test_clipboard_tkinter_fallback_and_ctrl_y_shortcut(monkeypatch):
 
 def test_server_screen_ngrok_tunnel_toggle_and_guards():
     """Verify ServerScreen card 7 / /tunnel handles missing ngrok, closed port, and active toggle."""
+    from textual.widgets import RichLog
+
     from cli.tui.copy_bar import CopyCommandBar
     from cli.tui.main_screen import MenuCard
 
@@ -1312,12 +1327,30 @@ def test_server_screen_ngrok_tunnel_toggle_and_guards():
                     mock_osc52.assert_called_with("https://demo123.ngrok-free.app")
                     mock_sys.assert_called_with("https://demo123.ngrok-free.app")
 
-                    # Toggle off
-                    await pilot.click("#card_tunnel")
-                    await pilot.pause()
-                    await pilot.pause()
-                    mock_stop.assert_called()
-                    assert card.has_class("menu-card-active") is False
+                    # Toggle off normally
+                    with patch.object(screen.tunnel, "cleanup_orphans") as mock_cleanup:
+                        await pilot.click("#card_tunnel")
+                        await pilot.pause()
+                        await pilot.pause()
+                        mock_stop.assert_called()
+                        mock_cleanup.assert_called()
+                        assert screen._tunnel_active is False
+                        assert card.has_class("menu-card-active") is False
+                        rendered = "\n".join(line.text for line in screen.query_one(RichLog).lines)
+                        assert "Túnel ngrok apagado correctamente." in rendered
+
+                    # Also verify clicking #card_tunnel closes when _tunnel_active is True even if proc exited
+                    screen._tunnel_active = True
+                    running["state"] = False
+                    with patch.object(screen.tunnel, "cleanup_orphans") as mock_cleanup:
+                        await pilot.click("#card_tunnel")
+                        await pilot.pause()
+                        await pilot.pause()
+                        mock_cleanup.assert_called()
+                        assert screen._tunnel_active is False
+                        assert card.has_class("menu-card-active") is False
+                        rendered = "\n".join(line.text for line in screen.query_one(RichLog).lines)
+                        assert "Túnel ngrok apagado correctamente." in rendered
 
     asyncio.run(_test())
 
