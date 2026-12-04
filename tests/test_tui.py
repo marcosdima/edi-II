@@ -640,23 +640,34 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch, tmp_path):
 
 
 def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path):
-    """Verify ClientConnectScreen mode selector expands bare ngrok IDs and persists last path."""
+    """Verify all 5 ClientConnectScreen modes (localhost, ngrok_env, ngrok_words, ngrok_id, custom) and persistence."""
     from textual.widgets import Label, Select
 
-    from cli.tui.client_screen import resolve_server_url
+    from cli.tui.client_screen import CONNECTION_MODE_OPTIONS, resolve_server_url
+    from cli.tui.toast import ExpandableToast
 
     last_file = tmp_path / "last_connection.json"
     monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", last_file)
+    monkeypatch.setenv("NGROK_DOMAIN", "edi2-demo.ngrok-free.app")
 
+    assert [val for _, val in CONNECTION_MODE_OPTIONS] == [
+        "localhost",
+        "ngrok_env",
+        "ngrok_words",
+        "ngrok_id",
+        "custom",
+    ]
+    assert resolve_server_url("", "ngrok_env") == "https://edi2-demo.ngrok-free.app"
     assert (
-        resolve_server_url("abc123", "ngrok", "ngrok-free.dev") == "https://abc123.ngrok-free.dev"
+        resolve_server_url("abc123", "ngrok_words", "ngrok-free.dev")
+        == "https://abc123.ngrok-free.dev"
     )
     assert (
-        resolve_server_url("abc123", "ngrok", "ngrok-free.app") == "https://abc123.ngrok-free.app"
+        resolve_server_url("24a1-181-45-120-8", "ngrok_id", "ngrok-free.app")
+        == "https://24a1-181-45-120-8.ngrok-free.app"
     )
-    assert resolve_server_url("abc123.ngrok-free.dev", "ngrok") == "https://abc123.ngrok-free.dev"
-    assert resolve_server_url("https://abc123.ngrok.io", "ngrok") == "https://abc123.ngrok.io"
     assert resolve_server_url("https://localhost", "localhost") == "https://localhost"
+    assert resolve_server_url("mi-servidor.com:8443", "custom") == "mi-servidor.com:8443"
 
     async def _test():
         screen = ClientConnectScreen()
@@ -667,22 +678,32 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
             url_input = screen.query_one("#conn_url", Input)
             preview = screen.query_one("#conn_preview", Label)
 
+            # 1. Localhost (default)
             assert mode_select.value == "localhost"
             assert url_input.value == "https://localhost"
+            assert url_input.display is True
             assert screen.query_one("#conn_domain_col").display is False
+            assert screen.query_one("#ngrok_parts_row").display is False
 
-            mode_select.value = "ngrok"
+            # 2. Ngrok del .env
+            mode_select.value = "ngrok_env"
             await pilot.pause()
-            assert url_input.value == ""
+            assert url_input.display is True
+            assert url_input.value == "https://edi2-demo.ngrok-free.app"
+            assert screen.query_one("#conn_domain_col").display is False
+            assert screen.query_one("#ngrok_parts_row").display is False
+            assert "https://edi2-demo.ngrok-free.app/api/..." in str(preview.content)
+
+            # 3. Ngrok — 3 palabras
+            mode_select.value = "ngrok_words"
+            await pilot.pause()
+            assert url_input.display is False
             assert screen.query_one("#ngrok_parts_row").display is True
             assert screen.query_one("#conn_domain_col").display is True
-            assert screen.query_one("#conn_parts_col").display is True
             assert domain_select.value == "ngrok-free.dev"
-            assert screen.query_one("#conn_ngrok_parts", Select).value == "3"
+            assert screen.query_one("#ngrok_part_2", Input).display is True
             assert screen.query_one("#ngrok_part_3", Input).display is False
-            assert url_input.display is False
 
-            # Type 3-word ngrok subdomain (e.g. marrow-tidbit-underline)
             part0 = screen.query_one("#ngrok_part_0", Input)
             part0.value = "marrow-tidbit-underline"
             await pilot.pause()
@@ -691,17 +712,31 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
             assert screen.query_one("#ngrok_part_2", Input).value == "underline"
             assert "https://marrow-tidbit-underline.ngrok-free.dev/api/..." in str(preview.content)
 
-            # Paste or type full 5-part ngrok ID into part 0 -> auto-switches to 5 inputs
+            # Incomplete 3-word submit shows validation toast
+            screen.query_one("#ngrok_part_2", Input).value = ""
+            await pilot.pause()
+            await pilot.click("#btn_connect")
+            await pilot.pause()
+            assert screen.query_one(ExpandableToast).toast_title == "Subdominio incompleto"
+            screen.query_one("#ngrok_part_2", Input).value = "underline"
+            await pilot.pause()
+
+            # 4. Ngrok — Alfanumérico (5 partes)
+            mode_select.value = "ngrok_id"
+            await pilot.pause()
+            assert url_input.display is False
+            assert screen.query_one("#ngrok_parts_row").display is True
+            assert screen.query_one("#conn_domain_col").display is True
+            assert screen.query_one("#ngrok_part_4", Input).display is True
+            assert url_input.value == ""
+
             part0.value = "24a1-181-45-120-8"
             await pilot.pause()
-            assert screen.query_one("#conn_ngrok_parts", Select).value == "5"
-            assert screen.query_one("#ngrok_part_4", Input).display is True
             assert part0.value == "24a1"
             assert screen.query_one("#ngrok_part_1", Input).value == "181"
             assert screen.query_one("#ngrok_part_4", Input).value == "8"
             assert "https://24a1-181-45-120-8.ngrok-free.dev/api/..." in str(preview.content)
 
-            # Edit an individual segment directly (e.g. clicking part 2)
             screen.query_one("#ngrok_part_2", Input).value = "99"
             await pilot.pause()
             assert url_input.value == "24a1-181-99-120-8"
@@ -709,22 +744,62 @@ def test_client_connect_localhost_and_ngrok_mode_selector(monkeypatch, tmp_path)
             assert cfg.https_url == "https://24a1-181-99-120-8.ngrok-free.dev"
             assert cfg.default_headers["ngrok-skip-browser-warning"] == "true"
 
+            # 5. Texto plano (URL / Host) keeps clean input without mixing previous modes
+            mode_select.value = "custom"
+            await pilot.pause()
+            assert url_input.display is True
+            assert screen.query_one("#ngrok_parts_row").display is False
+            assert screen.query_one("#conn_domain_col").display is False
+            assert url_input.value == ""
+            url_input.value = "https://mi-servidor.com:8443/proxy"
+            await pilot.pause()
+            assert "https://mi-servidor.com:8443/proxy/api/..." in str(preview.content)
+
+            # Switch back to ngrok_id and confirm its 5 parts were preserved independently
+            mode_select.value = "ngrok_id"
+            await pilot.pause()
             domain_select.value = "ngrok-free.app"
             await pilot.pause()
             assert "https://24a1-181-99-120-8.ngrok-free.app/api/..." in str(preview.content)
             await pilot.press("escape")
             await pilot.pause()
 
-        # Reopening ClientConnectScreen restores the saved ngrok 5 parts and domain
+        # Reopening ClientConnectScreen restores the saved ngrok_id 5 parts and domain
         reopened = ClientConnectScreen()
         app2 = ProxyApp(initial_screen=reopened)
         async with app2.run_test(size=(90, 28)):
-            assert reopened.query_one("#conn_mode", Select).value == "ngrok"
+            assert reopened.query_one("#conn_mode", Select).value == "ngrok_id"
             assert reopened.query_one("#conn_ngrok_domain", Select).value == "ngrok-free.app"
             assert reopened.query_one("#conn_url", Input).value == "24a1-181-99-120-8"
             assert reopened.query_one("#ngrok_part_0", Input).value == "24a1"
             assert reopened.query_one("#ngrok_part_2", Input).value == "99"
             assert reopened.query_one("#ngrok_part_4", Input).value == "8"
+
+    asyncio.run(_test())
+
+
+def test_client_connect_ngrok_env_missing_shows_toast(monkeypatch, tmp_path):
+    """Verify selecting ngrok_env without NGROK_DOMAIN in .env warns clearly instead of failing blindly."""
+    from textual.widgets import Label, Select
+
+    from cli.tui.toast import ExpandableToast
+
+    monkeypatch.setattr("cli.tui.client_screen.LAST_CONNECT_FILE", tmp_path / "last_env.json")
+    monkeypatch.delenv("NGROK_DOMAIN", raising=False)
+
+    async def _test():
+        screen = ClientConnectScreen()
+        app = ProxyApp(initial_screen=screen)
+        async with app.run_test(size=(90, 28)) as pilot:
+            screen.query_one("#conn_mode", Select).value = "ngrok_env"
+            await pilot.pause()
+            assert screen.query_one("#conn_url", Input).value == ""
+            assert "NGROK_DOMAIN" in str(screen.query_one("#conn_preview", Label).content)
+
+            await pilot.click("#btn_connect")
+            await pilot.pause()
+            toast = screen.query_one(ExpandableToast)
+            assert toast.toast_title == "NGROK_DOMAIN no configurado"
 
     asyncio.run(_test())
 
