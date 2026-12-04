@@ -423,7 +423,7 @@ class InboxScreen(BaseTUIScreen):
                 )
             )
         else:
-            log.write(format_system_event(f"Conversation #{conv_id} not found."))
+            log.write(format_system_event(f"No se encontró la conversación #{conv_id}."))
 
     @work(thread=True)
     def _create_conversation_worker(self, title: str, participants: list[str]) -> None:
@@ -444,7 +444,7 @@ class InboxScreen(BaseTUIScreen):
             if cid > 0:
                 self._open_conversation_worker(cid)
         else:
-            err_msg = self.client.safe_json(res).get("error") or "Failed to create conversation."
+            err_msg = self.client.safe_json(res).get("error") or "No se pudo crear la conversación."
             log.write(format_system_event(escape(str(err_msg))))
 
     @work(thread=True)
@@ -467,11 +467,11 @@ class InboxScreen(BaseTUIScreen):
             status_msg = self.client.safe_json(res).get("status", "registered")
             log.write(
                 format_system_event(
-                    f"User '{escape(new_user)}' ({status_msg}). Active user switched."
+                    f"Usuario '{escape(new_user)}' ({status_msg}). Usuario activo cambiado."
                 )
             )
         else:
-            log.write(format_system_event("Failed to register user."))
+            log.write(format_system_event("No se pudo registrar el usuario."))
 
     @work(thread=True)
     def _fetch_users_worker(self) -> None:
@@ -481,19 +481,19 @@ class InboxScreen(BaseTUIScreen):
     def _handle_users_result(self, res: requests.Response | None) -> None:
         log = self.query_one(RichLog)
         if not res or res.status_code != 200:
-            log.write(format_system_event("Failed to retrieve users."))
+            log.write(format_system_event("No se pudieron obtener los usuarios."))
             return
         users = self.client.safe_json(res).get("users", [])
         if not users:
-            log.write(format_system_event("No registered users found."))
+            log.write(format_system_event("No hay usuarios registrados."))
             return
         items: list[str] = []
         for u in users:
             un = u.get("username", "")
-            badge = f" [bold {COLOR_PRIMARY}](you)[/]" if un == self.current_user else ""
+            badge = f" [bold {COLOR_PRIMARY}](vos)[/]" if un == self.current_user else ""
             items.append(f"[bold {COLOR_FOREGROUND}]{escape(un)}[/]{badge}")
         log.write(
-            f"[bold {COLOR_PRIMARY}]Registered Users ({len(users)}):[/] " + "  •  ".join(items)
+            f"[bold {COLOR_PRIMARY}]Usuarios registrados ({len(users)}):[/] " + "  •  ".join(items)
         )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -537,7 +537,7 @@ class InboxScreen(BaseTUIScreen):
             return
         elif cmd == "register":
             if len(parts) < 2:
-                log.write(format_system_event("Usage: /register <username> [display_name]"))
+                log.write(format_system_event("Uso: /register <usuario> [nombre]"))
                 return
             new_user = parts[1].strip().lower()
             display_name = " ".join(parts[2:]).strip() or new_user.capitalize()
@@ -545,7 +545,7 @@ class InboxScreen(BaseTUIScreen):
             return
         elif cmd == "login":
             if len(parts) < 2:
-                log.write(format_system_event("Usage: /login <username>"))
+                log.write(format_system_event("Uso: /login <usuario>"))
                 return
             self.current_user = parts[1].lower()
             app_state: Any = self.app
@@ -554,7 +554,7 @@ class InboxScreen(BaseTUIScreen):
             self.current_page = 0
             self.action_refresh()
             log.write(
-                format_system_event(f"Active user switched to '{escape(self.current_user)}'.")
+                format_system_event(f"Usuario activo cambiado a '{escape(self.current_user)}'.")
             )
             return
         elif cmd == "users":
@@ -572,6 +572,6 @@ class InboxScreen(BaseTUIScreen):
         else:
             log.write(
                 format_system_event(
-                    f"Unknown command '{escape(raw_text)}'. Enter conversation ID (e.g. 12, 0) or 'login <user>'."
+                    f"Comando desconocido '{escape(raw_text)}'. Ingresá un ID de sala (ej. 12, 0) o '/login <usuario>'."
                 )
             )

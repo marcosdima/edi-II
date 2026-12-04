@@ -265,10 +265,6 @@ class MainScreen(BaseTUIScreen):
     def on_mount(self) -> None:
         super().on_mount()
         self.query_one(Input).focus()
-        log = self.query_one(RichLog)
-        log.write(
-            format_system_event("Listo. La salida y los logs de contenedores aparecerán aquí.")
-        )
 
     def action_clear_log(self) -> None:
         """Clear only the isolated output log block."""
@@ -293,12 +289,12 @@ class MainScreen(BaseTUIScreen):
     def action_run_security(self) -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
-        self._set_log_badge("SECURITY...", COLOR_INFO)
+        self._set_log_badge("SEGURIDAD...", COLOR_INFO)
         self.app.call_from_thread(
-            status.update, " [•] Running security verification tests against proxy..."
+            status.update, " [•] Ejecutando pruebas de seguridad contra el proxy..."
         )
         self.app.call_from_thread(
-            log.write, format_section_header("Running Security Verification Suite")
+            log.write, format_section_header("Suite de Verificación de Seguridad")
         )
 
         try:
@@ -308,23 +304,24 @@ class MainScreen(BaseTUIScreen):
             ok = h_ok and a_ok and r_ok
             if ok:
                 self.app.call_from_thread(
-                    log.write, format_status_ok("All security checks passed successfully!")
+                    log.write,
+                    format_status_ok("Todas las pruebas de seguridad pasaron correctamente."),
                 )
             else:
                 self.app.call_from_thread(
-                    log.write, format_status_err("Some security checks failed.")
+                    log.write, format_status_err("Algunas pruebas de seguridad fallaron.")
                 )
             self._set_log_badge(
-                "PASSED  •  [Ctrl+L] Clear" if ok else "FAILED  •  [Ctrl+L] Clear",
+                "PASÓ  •  [Ctrl+L] Limpiar" if ok else "FALLÓ  •  [Ctrl+L] Limpiar",
                 COLOR_SUCCESS if ok else COLOR_ERROR,
             )
         except Exception as err:
             self.app.call_from_thread(
-                log.write, format_system_event(f"Security check error: {escape(str(err))}")
+                log.write, format_system_event(f"Error en pruebas de seguridad: {escape(str(err))}")
             )
-            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
+            self._set_log_badge("ERROR  •  [Ctrl+L] Limpiar", COLOR_ERROR)
 
-        self.app.call_from_thread(status.update, " Security tests completed. Ready.")
+        self.app.call_from_thread(status.update, " Pruebas de seguridad finalizadas. Listo.")
 
     def _run_docker_command(
         self,
@@ -336,7 +333,7 @@ class MainScreen(BaseTUIScreen):
     ) -> None:
         """Execute a docker compose subcommand and stream its formatted output to the log."""
         log = self.query_one(RichLog)
-        self._set_log_badge("RUNNING...", COLOR_INFO)
+        self._set_log_badge("EJECUTANDO...", COLOR_INFO)
         self.app.call_from_thread(log.write, format_section_header(header))
         try:
             res = subprocess.run(
@@ -364,14 +361,14 @@ class MainScreen(BaseTUIScreen):
                 if mode == "audit" and line.strip():
                     self._cancel_event.wait(timeout=0.035)
             self._set_log_badge(
-                "OK  •  [Ctrl+L] Clear" if res.returncode == 0 else "ERROR  •  [Ctrl+L] Clear",
+                "OK  •  [Ctrl+L] Limpiar" if res.returncode == 0 else "ERROR  •  [Ctrl+L] Limpiar",
                 COLOR_SUCCESS if res.returncode == 0 else COLOR_ERROR,
             )
         except Exception as err:
             self.app.call_from_thread(
-                log.write, format_system_event(f"Command error: {escape(str(err))}")
+                log.write, format_system_event(f"Error de comando: {escape(str(err))}")
             )
-            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
+            self._set_log_badge("ERROR  •  [Ctrl+L] Limpiar", COLOR_ERROR)
 
     @work(thread=True)
     def action_view_audit(self, raw_filter: str = "") -> None:
@@ -476,7 +473,7 @@ class MainScreen(BaseTUIScreen):
         self._safe_ui(self._ui_set_status, " [•] Ejecutando 5 tests del proxy paso a paso...")
         self._safe_ui(
             self._ui_write_log,
-            format_section_header("Running 5 Proxy Verification Tests"),
+            format_section_header("Ejecutando 5 Pruebas de Verificación del Proxy"),
         )
 
         try:
@@ -488,26 +485,26 @@ class MainScreen(BaseTUIScreen):
             if not self.is_mounted:
                 return
             if self._step_cancelled or self._cancel_event.is_set():
-                self._set_log_badge("CANCELLED  •  [Ctrl+L] Clear", COLOR_WARNING)
+                self._set_log_badge("CANCELADO  •  [Ctrl+L] Limpiar", COLOR_WARNING)
                 self._safe_ui(self._ui_hide_loader)
             else:
                 self._safe_ui(
                     self._ui_write_log,
-                    format_status_ok("All 5 proxy verification tests passed!")
+                    format_status_ok("Las 5 pruebas del proxy pasaron correctamente.")
                     if all_ok
-                    else format_status_err("Some tests failed."),
+                    else format_status_err("Algunas pruebas fallaron."),
                 )
                 self._set_log_badge(
-                    "5/5 PASSED  •  [Ctrl+L] Clear" if all_ok else "FAILED  •  [Ctrl+L] Clear",
+                    "5/5 OK  •  [Ctrl+L] Limpiar" if all_ok else "FALLÓ  •  [Ctrl+L] Limpiar",
                     COLOR_SUCCESS if all_ok else COLOR_ERROR,
                 )
         except Exception as err:
             self._safe_ui(
                 self._ui_write_log,
-                format_system_event(f"Test suite error: {escape(str(err))}"),
+                format_system_event(f"Error en suite de tests: {escape(str(err))}"),
             )
             self._safe_ui(self._ui_hide_loader)
-            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
+            self._set_log_badge("ERROR  •  [Ctrl+L] Limpiar", COLOR_ERROR)
         finally:
             with self._step_lock:
                 self._tests_running = False
@@ -515,16 +512,18 @@ class MainScreen(BaseTUIScreen):
                 self._buffering_step = False
                 self._step_buffer = []
 
-        self._safe_ui(self._ui_set_status, " Tests completed. Ready.")
+        self._safe_ui(self._ui_set_status, " Tests finalizados. Listo.")
 
     @work(thread=True)
     def action_inspect_headers(self, country: str = "AR") -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
-        self._set_log_badge("HEADERS...", COLOR_INFO)
-        self.app.call_from_thread(status.update, " [•] Inspecting live proxy & upstream headers...")
+        self._set_log_badge("CABECERAS...", COLOR_INFO)
         self.app.call_from_thread(
-            log.write, format_section_header("Live Reverse Proxy Header Inspector")
+            status.update, " [•] Inspeccionando cabeceras del proxy y upstream..."
+        )
+        self.app.call_from_thread(
+            log.write, format_section_header("Inspector de Cabeceras del Reverse Proxy")
         )
         try:
             ok, lines = self.tester.inspect_proxy_headers(country=country)
@@ -532,29 +531,31 @@ class MainScreen(BaseTUIScreen):
                 self.app.call_from_thread(log.write, format_log_line(line))
             if ok:
                 self.app.call_from_thread(
-                    log.write, format_status_ok("Proxy header inspection complete.")
+                    log.write, format_status_ok("Inspección de cabeceras completada.")
                 )
             else:
-                self.app.call_from_thread(log.write, format_status_err("Header inspection failed."))
+                self.app.call_from_thread(
+                    log.write, format_status_err("Falló la inspección de cabeceras.")
+                )
             self._set_log_badge(
-                "OK  •  [Ctrl+L] Clear" if ok else "ERROR  •  [Ctrl+L] Clear",
+                "OK  •  [Ctrl+L] Limpiar" if ok else "ERROR  •  [Ctrl+L] Limpiar",
                 COLOR_SUCCESS if ok else COLOR_ERROR,
             )
         except Exception as err:
             self.app.call_from_thread(
-                log.write, format_system_event(f"Inspection error: {escape(str(err))}")
+                log.write, format_system_event(f"Error en inspección: {escape(str(err))}")
             )
-            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
-        self.app.call_from_thread(status.update, " Header inspection completed. Ready.")
+            self._set_log_badge("ERROR  •  [Ctrl+L] Limpiar", COLOR_ERROR)
+        self.app.call_from_thread(status.update, " Inspección de cabeceras finalizada. Listo.")
 
     @work(thread=True)
     def action_simulate_attack(self, mode: str = "all", country: str = "KP") -> None:
         log = self.query_one(RichLog)
         status = self.query_one("#main_status", Label)
-        self._set_log_badge(f"SIMULATE ({mode.upper()})...", COLOR_INFO)
-        self.app.call_from_thread(status.update, f" [•] Running attack simulation ({mode})...")
+        self._set_log_badge(f"SIMULAR ({mode.upper()})...", COLOR_INFO)
+        self.app.call_from_thread(status.update, f" [•] Ejecutando simulación ({mode})...")
         self.app.call_from_thread(
-            log.write, format_section_header(f"Interactive Attack Simulator ({mode.upper()})")
+            log.write, format_section_header(f"Simulador Interactivo ({mode.upper()})")
         )
         try:
             ok, lines = self.tester.simulate_attack(mode=mode, country=country)
@@ -564,23 +565,23 @@ class MainScreen(BaseTUIScreen):
                 self.app.call_from_thread(
                     log.write,
                     format_status_ok(
-                        "Attack simulation completed (type /nginx to inspect records)."
+                        "Simulación completada (escribí /nginx para ver los registros)."
                     ),
                 )
             else:
                 self.app.call_from_thread(
-                    log.write, format_status_err("Simulation finished with warnings/errors.")
+                    log.write, format_status_err("La simulación terminó con advertencias/errores.")
                 )
             self._set_log_badge(
-                "OK  •  [Ctrl+L] Clear" if ok else "WARNING  •  [Ctrl+L] Clear",
+                "OK  •  [Ctrl+L] Limpiar" if ok else "ALERTA  •  [Ctrl+L] Limpiar",
                 COLOR_SUCCESS if ok else COLOR_ERROR,
             )
         except Exception as err:
             self.app.call_from_thread(
-                log.write, format_system_event(f"Simulation error: {escape(str(err))}")
+                log.write, format_system_event(f"Error en simulación: {escape(str(err))}")
             )
-            self._set_log_badge("ERROR  •  [Ctrl+L] Clear", COLOR_ERROR)
-        self.app.call_from_thread(status.update, " Attack simulation completed. Ready.")
+            self._set_log_badge("ERROR  •  [Ctrl+L] Limpiar", COLOR_ERROR)
+        self.app.call_from_thread(status.update, " Simulación finalizada. Listo.")
 
     def on_unmount(self) -> None:
         self._cancel_pending_step()
@@ -653,6 +654,6 @@ class MainScreen(BaseTUIScreen):
             log = self.query_one(RichLog)
             log.write(
                 format_system_event(
-                    f"Unknown command '{escape(raw_text)}'. Type /help or select [1-6]."
+                    f"Comando desconocido '{escape(raw_text)}'. Escribí /help o elegí [1-6]."
                 )
             )

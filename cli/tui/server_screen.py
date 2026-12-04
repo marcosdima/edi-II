@@ -357,7 +357,8 @@ class ServerScreen(BaseTUIScreen):
                 self._cancel_event.wait(timeout=0.035)
 
         if proc.returncode == 0:
-            self.app.call_from_thread(log.write, format_status_ok(status_done))
+            if mode not in ("ps", "audit"):
+                self.app.call_from_thread(log.write, format_status_ok(status_done))
             self._set_log_badge("OK  •  [Ctrl+L] Limpiar", COLOR_SUCCESS)
         else:
             self.app.call_from_thread(
@@ -436,10 +437,7 @@ class ServerScreen(BaseTUIScreen):
                     "Publicar proxy con ngrok",
                     False,
                 )
-                self._safe_ui(
-                    self._ui_write_log, format_section_header("Túnel Público a Internet (ngrok)")
-                )
-                self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok detenido."))
+                self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok cerrado."))
                 self._set_log_badge("TÚNEL CERRADO  •  [Ctrl+L] Limpiar", COLOR_MUTED)
                 self._safe_ui(self._ui_set_status, " Túnel ngrok cerrado.  •  [Esc] Volver")
                 return
@@ -494,8 +492,13 @@ class ServerScreen(BaseTUIScreen):
                 self._safe_ui(
                     self._ui_write_log,
                     format_system_event(
-                        f"En la otra PC abrí Cliente -> Conectar y pegá: {pub_url} "
-                        "(copiada al portapapeles; click [7] o /tunnel para cerrar)."
+                        f"Exponiendo {target_url} a Internet  •  Inspector local: http://127.0.0.1:4040"
+                    ),
+                )
+                self._safe_ui(
+                    self._ui_write_log,
+                    format_system_event(
+                        f"Probar desde afuera: curl -s {pub_url}/  •  [7] o /tunnel para cerrar."
                     ),
                 )
                 self._set_log_badge("NGROK ACTIVO  •  [Ctrl+L] Limpiar", COLOR_SUCCESS)

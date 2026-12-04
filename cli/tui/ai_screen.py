@@ -75,7 +75,8 @@ class AIScreen(BaseTUIScreen):
             self.app.call_from_thread(self._on_info_loaded, key_ok)
         else:
             self.app.call_from_thread(
-                log.write, format_system_event("Warning: Unable to reach AI service on proxy.")
+                log.write,
+                format_system_event("Aviso: no se pudo contactar al servicio de IA en el proxy."),
             )
 
     def _on_info_loaded(self, key_ok: bool) -> None:
@@ -102,8 +103,8 @@ class AIScreen(BaseTUIScreen):
         status = self.query_one("#ai_status", Label)
 
         if not res:
-            log.write(format_system_event("Network error reaching reverse proxy."))
-            status.update(" [!] Connection failed.")
+            log.write(format_system_event("Error de red al conectar con el reverse proxy."))
+            status.update(" [!] Falló la conexión.")
             return
 
         if res.status_code == 200:
@@ -123,11 +124,11 @@ class AIScreen(BaseTUIScreen):
             log.write(f"  {tag}")
             status.update(" [Esc] Volver  •  Listo")
         elif res.status_code == 429:
-            log.write(format_system_event("HTTP 429: Rate limited by Nginx. Slow down."))
-            status.update(" [!] Rate limited.")
+            log.write(format_system_event("HTTP 429: Límite de tasa excedido en Nginx."))
+            status.update(" [!] Rate limited (429).")
         else:
             log.write(format_system_event(f"Error {res.status_code}: {escape(res.text)}"))
-            status.update(" [!] Request error.")
+            status.update(" [!] Error en la consulta.")
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         text = event.value.strip()
@@ -145,11 +146,11 @@ class AIScreen(BaseTUIScreen):
             parts = text.split(maxsplit=1)
             if len(parts) > 1 and parts[1].strip() != "reset":
                 self.current_model = parts[1].strip()
-                log.write(format_system_event(f"Active model set to '{self.current_model}'"))
+                log.write(format_system_event(f"Modelo activo: '{self.current_model}'"))
             else:
                 self.current_model = None
-                log.write(format_system_event(f"Model reset to default '{self.default_model}'"))
-            self.query_one("#ai_meta", Label).update(f"model: {self.get_active_model()}")
+                log.write(format_system_event(f"Modelo restablecido a '{self.default_model}'"))
+            self.query_one("#ai_meta", Label).update(f"modelo: {self.get_active_model()}")
             return
         elif cmd_lower == "/temp":
             parts = text.split()
@@ -157,14 +158,14 @@ class AIScreen(BaseTUIScreen):
                 try:
                     val = float(parts[1])
                     if not 0.0 <= val <= 2.0:
-                        log.write(format_system_event("Temperature must be between 0.0 and 2.0."))
+                        log.write(format_system_event("La temperatura debe estar entre 0.0 y 2.0."))
                     else:
                         self.temperature = val
-                        log.write(format_system_event(f"Temperature set to {self.temperature}"))
+                        log.write(format_system_event(f"Temperatura fijada en {self.temperature}"))
                 except ValueError:
-                    log.write(format_system_event("Invalid temperature."))
+                    log.write(format_system_event("Temperatura inválida."))
             else:
-                log.write(format_system_event(f"Current temperature: {self.temperature}"))
+                log.write(format_system_event(f"Temperatura actual: {self.temperature}"))
             return
         elif cmd_lower == "/sys":
             parts = text.split(maxsplit=1)
@@ -173,7 +174,7 @@ class AIScreen(BaseTUIScreen):
                 self.system_prompt = None
             else:
                 self.system_prompt = arg
-            log.write(format_system_event(f"System prompt: {self.system_prompt or 'Default'}"))
+            log.write(format_system_event(f"System prompt: {self.system_prompt or 'Por defecto'}"))
             return
         elif text.lower() in ("/info", "info"):
             self.fetch_info()
@@ -181,7 +182,7 @@ class AIScreen(BaseTUIScreen):
         elif text.startswith("/"):
             log.write(
                 format_system_event(
-                    f"Unknown command '{escape(text.split()[0])}'. Type /help for available commands."
+                    f"Comando desconocido '{escape(text.split()[0])}'. Escribí /help para ver opciones."
                 )
             )
             return

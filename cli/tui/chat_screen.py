@@ -208,7 +208,7 @@ class ChatScreen(BaseTUIScreen):
         """Clears the local chat log display."""
         log = self.query_one(RichLog)
         log.clear()
-        log.write(format_system_event("Local display cleared. Press Ctrl+R to reload."))
+        log.write(format_system_event("Pantalla limpiada. Presioná Ctrl+R para recargar."))
 
     def action_exit_chat(self) -> None:
         """Exit the conversation and return to inbox."""
@@ -226,7 +226,7 @@ class ChatScreen(BaseTUIScreen):
     def _handle_message_response(self, res: requests.Response | None, text: str) -> None:
         log = self.query_one(RichLog)
         if not res:
-            log.write(format_system_event("Failed to connect to Reverse Proxy."))
+            log.write(format_system_event("No se pudo conectar con el Reverse Proxy."))
             return
 
         if res.status_code == 201:
@@ -250,12 +250,12 @@ class ChatScreen(BaseTUIScreen):
                 self.query_one("#header_title", Label).update(
                     f"#{self.conv_id} {escape(self.conv_title)}"
                 )
-                log.write(format_system_event(data.get("message", "Title updated.")))
+                log.write(format_system_event(data.get("message", "Título actualizado.")))
             elif directive == "/members":
                 members = [escape(m.get("username", "")) for m in data.get("members", [])]
-                log.write(format_system_event(f"Participants: {', '.join(members)}"))
+                log.write(format_system_event(f"Participantes: {', '.join(members)}"))
             elif directive == "/invite":
-                log.write(format_system_event(escape(data.get("message", "User invited."))))
+                log.write(format_system_event(escape(data.get("message", "Usuario invitado."))))
             elif directive == "/ai":
                 for msg_key in ("user_message", "ai_message"):
                     m_obj = data.get(msg_key)
@@ -270,21 +270,21 @@ class ChatScreen(BaseTUIScreen):
                             )
                             self.last_seen_id = max(self.last_seen_id, m_id)
             elif directive == "/leave":
-                log.write(format_system_event(data.get("message", "Left conversation.")))
+                log.write(format_system_event(data.get("message", "Saliste de la conversación.")))
                 if len(self.app.screen_stack) > 1:
                     self.app.pop_screen()
             else:
-                log.write(format_system_event(f"Directive executed: {escape(res.text)}"))
+                log.write(format_system_event(f"Directiva ejecutada: {escape(res.text)}"))
         elif res.status_code == 400:
             err_msg = self.client.safe_json(res).get("error") or res.text
             log.write(format_system_event(escape(str(err_msg))))
         elif res.status_code == 403:
             log.write(
-                format_system_event("Forbidden: You are not an active participant in this chat.")
+                format_system_event("Acceso denegado: no sos participante activo de este chat.")
             )
         elif res.status_code == 429:
             log.write(
-                format_system_event("Rate Limited: Nginx throttled requests (HTTP 429). Slow down.")
+                format_system_event("Límite de tasa alcanzado: Nginx bloqueó el envío (HTTP 429).")
             )
         else:
             log.write(format_system_event(f"Error ({res.status_code}): {escape(res.text)}"))
@@ -309,7 +309,7 @@ class ChatScreen(BaseTUIScreen):
                 try:
                     self.app.screen.query_one(RichLog).write(
                         format_system_event(
-                            f"User '{escape(username)}' is not a participant in '{escape(self.conv_title)}'."
+                            f"El usuario '{escape(username)}' no participa en '{escape(self.conv_title)}'."
                         )
                     )
                 except Exception:
@@ -317,7 +317,7 @@ class ChatScreen(BaseTUIScreen):
             return
 
         self.query_one(RichLog).write(
-            format_system_event(f"Active user switched to '{escape(username)}'.")
+            format_system_event(f"Usuario activo cambiado a '{escape(username)}'.")
         )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -346,10 +346,10 @@ class ChatScreen(BaseTUIScreen):
                 )
                 self._switch_user_worker(new_user)
             else:
-                log.write(format_system_event("Usage: /login <username>"))
+                log.write(format_system_event("Uso: /login <usuario>"))
             return
         if text.lower() in ("/help", "help", "?"):
-            self.show_help("Available Commands & Directives:")
+            self.show_help("Comandos y Directivas Disponibles:")
             return
         if text.lower() == "/clear":
             self.action_clear_log()
@@ -363,7 +363,7 @@ class ChatScreen(BaseTUIScreen):
             if cmd_token not in server_directives:
                 log.write(
                     format_system_event(
-                        f"Unknown command '{escape(cmd_token)}'. Type /help for available commands."
+                        f"Comando desconocido '{escape(cmd_token)}'. Escribí /help para ver opciones."
                     )
                 )
                 return

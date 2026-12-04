@@ -240,6 +240,8 @@ class ClientConnectScreen(BaseTUIScreen):
             err_title, err_detail = ProxyClient.describe_error(
                 health_res, context=f"{cfg.full_https_url}/api/chat/health"
             )
+            if health_res.status_code == 403 and cfg.country_code:
+                err_detail = f"{err_detail}\nCabecera enviada: X-Country-Code: {cfg.country_code}"
             self.app.call_from_thread(
                 self._on_connect_result,
                 False,

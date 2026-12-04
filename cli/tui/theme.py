@@ -1298,7 +1298,10 @@ def format_container_ps_output(raw_output: str) -> list[str]:
     """Parse `docker compose ps --format json` into compact, readable rows."""
     cleaned = _ANSI_ESCAPE_RE.sub("", raw_output).strip()
     if not cleaned:
-        return [f"[dim {COLOR_MUTED}]No hay contenedores activos en este stack.[/]"]
+        return [
+            f"[dim {COLOR_MUTED}]No hay contenedores activos en este stack.[/]  "
+            f"[dim {COLOR_DIM}]Usá \\[1] o /up para iniciar los servicios.[/]"
+        ]
 
     records: list[dict[str, Any]] = []
     try:

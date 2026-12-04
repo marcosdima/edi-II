@@ -131,8 +131,9 @@ class CopyCommandBar(Horizontal):
             return
         self.display = True
         self.remove_class("copied")
+        label_prefix = "URL" if self.command.startswith(("http://", "https://")) else "CMD"
         self.query_one(".copy-cmd-text", Label).update(
-            f"[bold {COLOR_INFO}]CMD[/]  [{COLOR_PRIMARY}]{escape(self.command)}[/]"
+            f"[bold {COLOR_INFO}]{label_prefix}[/]  [{COLOR_PRIMARY}]{escape(self.command)}[/]"
         )
         self.query_one(".copy-cmd-btn", Label).update(
             f"[bold {COLOR_INFO}]\\[ Copiar • Ctrl+Y ][/]"
@@ -159,7 +160,7 @@ class CopyCommandBar(Horizontal):
         if sys_ok:
             btn.update(f"[bold {COLOR_SUCCESS}]✓ Copiado[/]")
         else:
-            btn.update(f"[bold {COLOR_WARNING}]✓ OSC52 (sin xclip/xsel)[/]")
+            btn.update(f"[bold {COLOR_WARNING}]✓ Copiado (terminal)[/]")
         self._stop_copied_timer()
         self._copied_timer = self.set_timer(2.0, self._reset_btn_label)
         return True
