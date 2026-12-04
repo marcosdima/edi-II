@@ -301,6 +301,12 @@ class ServerScreen(BaseTUIScreen):
         self.app.copy_to_clipboard(pub_url)
         copy_text_to_system_clipboard(pub_url)
 
+    def _ui_tunnel_closed(self) -> None:
+        if not self.is_mounted:
+            return
+        self._ui_set_tunnel_card("TÚNEL INTERNET", "Publicar proxy con ngrok", False)
+        self.query_one("#server_copy_bar", CopyCommandBar).clear_command()
+
     def _cancel_pending_step(self) -> None:
         with self._step_lock:
             self._step_cancelled = True
@@ -431,12 +437,7 @@ class ServerScreen(BaseTUIScreen):
         try:
             if self.tunnel.is_running:
                 self.tunnel.stop()
-                self._safe_ui(
-                    self._ui_set_tunnel_card,
-                    "TÚNEL INTERNET",
-                    "Publicar proxy con ngrok",
-                    False,
-                )
+                self._safe_ui(self._ui_tunnel_closed)
                 self._safe_ui(self._ui_write_log, format_system_event("Túnel ngrok cerrado."))
                 self._set_log_badge("TÚNEL CERRADO  •  [Ctrl+L] Limpiar", COLOR_MUTED)
                 self._safe_ui(self._ui_set_status, " Túnel ngrok cerrado.  •  [Esc] Volver")

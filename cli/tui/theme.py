@@ -951,17 +951,20 @@ Screen.-xs .connect-col-narrow {
     padding-right: 0;
 }
 
+#conn_mode,
 #conn_country {
     width: 100%;
     height: auto;
 }
 
+#conn_mode > SelectCurrent,
 #conn_country > SelectCurrent {
     background: #0c0c0c;
     border: solid #262626;
     color: #ffffff;
 }
 
+#conn_mode:focus > SelectCurrent,
 #conn_country:focus > SelectCurrent {
     border: solid #525252;
     background: #121212;

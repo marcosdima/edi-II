@@ -639,6 +639,49 @@ def test_client_connect_with_path_and_client_screen_flow(monkeypatch):
     asyncio.run(_test())
 
 
+def test_client_connect_localhost_and_ngrok_mode_selector():
+    """Verify ClientConnectScreen mode selector expands bare ngrok IDs into full HTTPS URLs."""
+    from textual.widgets import Label, Select
+
+    from cli.tui.client_screen import resolve_server_url
+
+    assert resolve_server_url("abc123", "ngrok_dev") == "https://abc123.ngrok-free.dev"
+    assert resolve_server_url("abc123", "ngrok_app") == "https://abc123.ngrok-free.app"
+    assert (
+        resolve_server_url("abc123.ngrok-free.dev", "ngrok_dev") == "https://abc123.ngrok-free.dev"
+    )
+    assert resolve_server_url("https://abc123.ngrok.io", "ngrok_dev") == "https://abc123.ngrok.io"
+    assert resolve_server_url("https://localhost", "localhost") == "https://localhost"
+
+    async def _test():
+        screen = ClientConnectScreen()
+        app = ProxyApp(initial_screen=screen)
+        async with app.run_test(size=(90, 28)) as pilot:
+            mode_select = screen.query_one("#conn_mode", Select)
+            url_input = screen.query_one("#conn_url", Input)
+            preview = screen.query_one("#conn_preview", Label)
+
+            assert mode_select.value == "localhost"
+            assert url_input.value == "https://localhost"
+
+            mode_select.value = "ngrok_dev"
+            await pilot.pause()
+            assert url_input.value == ""
+
+            url_input.value = "demo99"
+            await pilot.pause()
+            assert "https://demo99.ngrok-free.dev/api/..." in str(preview.content)
+            cfg, _ = screen._build_config_from_form()
+            assert cfg.https_url == "https://demo99.ngrok-free.dev"
+            assert cfg.default_headers["ngrok-skip-browser-warning"] == "true"
+
+            mode_select.value = "ngrok_app"
+            await pilot.pause()
+            assert "https://demo99.ngrok-free.app/api/..." in str(preview.content)
+
+    asyncio.run(_test())
+
+
 def test_client_connect_error_shows_expandable_toast():
     """Verify connection errors render a collapsed toast that expands on click to show the body."""
     from textual.widgets import Static

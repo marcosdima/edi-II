@@ -42,15 +42,53 @@ COUNTRY_OPTIONS: list[tuple[str, str]] = [
 ]
 
 
-def _default_local_config() -> ProxyConfig:
-    """Return local default ProxyConfig (localhost + configured local HTTPS port)."""
+CONNECTION_MODE_OPTIONS: list[tuple[str, str]] = [
+    ("Localhost (https://localhost)", "localhost"),
+    ("Ngrok (.ngrok-free.dev)", "ngrok_dev"),
+    ("Ngrok (.ngrok-free.app)", "ngrok_app"),
+    ("URL personalizada", "custom"),
+]
+
+
+def _local_default_url() -> str:
+    """Return the local HTTPS URL for the configured local proxy port."""
     env_cfg = get_proxy_config()
-    local_url = (
+    return (
         "https://localhost"
         if env_cfg.https_port == 443
         else f"https://localhost:{env_cfg.https_port}"
     )
-    return build_proxy_config_from_inputs(local_url, "/", "AR")
+
+
+def _infer_connection_mode(https_url: str) -> str:
+    """Infer initial connection mode from a ProxyConfig URL."""
+    lower = https_url.strip().lower()
+    if ".ngrok-free.app" in lower:
+        return "ngrok_app"
+    if "ngrok" in lower:
+        return "ngrok_dev"
+    if not lower or "localhost" in lower or "127.0.0.1" in lower:
+        return "localhost"
+    return "custom"
+
+
+def resolve_server_url(raw_url: str, mode: str) -> str:
+    """Expand ngrok IDs/subdomains into full HTTPS URLs while keeping full URLs intact."""
+    val = raw_url.strip()
+    if not val or mode not in ("ngrok", "ngrok_dev", "ngrok_app"):
+        return val
+    if "://" in val:
+        return val
+    cleaned = val.strip("/")
+    if "." in cleaned:
+        return f"https://{cleaned}"
+    suffix = "ngrok-free.app" if mode == "ngrok_app" else "ngrok-free.dev"
+    return f"https://{cleaned}.{suffix}"
+
+
+def _default_local_config() -> ProxyConfig:
+    """Return local default ProxyConfig (localhost + configured local HTTPS port)."""
+    return build_proxy_config_from_inputs(_local_default_url(), "/", "AR")
 
 
 CLIENT_CARDS: list[tuple[str, str, str, str]] = [
@@ -85,20 +123,51 @@ class ClientConnectScreen(BaseTUIScreen):
             if self.config.country_code in {code for _, code in COUNTRY_OPTIONS}
             else "AR"
         )
+        default_mode = _infer_connection_mode(self.config.https_url)
+        default_url_value = self.config.https_url
+        if default_mode in ("ngrok_dev", "ngrok_app"):
+            for sfx in (".ngrok-free.dev", ".ngrok-free.app"):
+                if sfx in default_url_value:
+                    default_url_value = (
+                        default_url_value.replace("https://", "")
+                        .replace("http://", "")
+                        .split(sfx)[0]
+                    )
+                    break
+        is_ngrok = default_mode in ("ngrok_dev", "ngrok_app")
+        ngrok_suffix = ".ngrok-free.app" if default_mode == "ngrok_app" else ".ngrok-free.dev"
         with Vertical(id="connect_wrapper"):
             with Vertical(id="connect_panel"):
                 yield Label("CONECTAR AL SERVIDOR", classes="modal-title")
                 yield Label(
-                    "Valores locales precargados (editables para remoto).",
+                    "Elegí el destino (Localhost, Ngrok o URL personalizada).",
                     classes="modal-hint",
+                )
+
+                yield Label("Destino", classes="modal-label")
+                yield Select(
+                    CONNECTION_MODE_OPTIONS,
+                    value=default_mode,
+                    allow_blank=False,
+                    id="conn_mode",
                 )
 
                 with Horizontal(classes="connect-row"):
                     with Vertical(classes="connect-col-wide"):
-                        yield Label("URL / Host del servidor", classes="modal-label")
+                        yield Label(
+                            f"ID ngrok (sin https:// ni {ngrok_suffix})"
+                            if is_ngrok
+                            else "URL / Host del servidor",
+                            id="conn_url_label",
+                            classes="modal-label",
+                        )
                         yield Input(
-                            value=self.config.https_url,
-                            placeholder="ej. https://localhost o https://abc123.ngrok-free.app",
+                            value=default_url_value,
+                            placeholder=(
+                                "ej. abc123 (o pegá la URL completa)"
+                                if is_ngrok
+                                else "ej. https://localhost"
+                            ),
                             classes="tui-input",
                             id="conn_url",
                         )
@@ -139,8 +208,43 @@ class ClientConnectScreen(BaseTUIScreen):
         self._refresh_preview()
         self.query_one("#conn_url", Input).focus()
 
+    def _selected_mode(self) -> str:
+        mode_val = self.query_one("#conn_mode", Select).value
+        return str(mode_val).strip().lower() if isinstance(mode_val, str) else "localhost"
+
+    def _apply_mode_ui(self, mode: str) -> None:
+        url_label = self.query_one("#conn_url_label", Label)
+        url_input = self.query_one("#conn_url", Input)
+        path_input = self.query_one("#conn_path", Input)
+        current_val = url_input.value.strip()
+
+        if mode in ("ngrok_dev", "ngrok_app"):
+            suffix = ".ngrok-free.app" if mode == "ngrok_app" else ".ngrok-free.dev"
+            url_label.update(f"ID ngrok (sin https:// ni {suffix})")
+            url_input.placeholder = "ej. abc123 (o pegá la URL completa)"
+            if current_val.startswith(
+                ("https://localhost", "http://localhost", "https://127.0.0.1")
+            ):
+                url_input.value = ""
+            url_input.focus()
+        elif mode == "localhost":
+            url_label.update("URL / Host del servidor")
+            url_input.placeholder = "ej. https://localhost"
+            if not current_val or ("://" not in current_val and "." not in current_val):
+                url_input.value = _local_default_url()
+            if not path_input.value.strip():
+                path_input.value = "/"
+        else:
+            url_label.update("URL / Host del servidor")
+            url_input.placeholder = "ej. https://mi-servidor.com:8443"
+            if current_val == _local_default_url():
+                url_input.value = ""
+            url_input.focus()
+
     def _build_config_from_form(self) -> tuple[ProxyConfig, str]:
-        server_url = self.query_one("#conn_url", Input).value.strip()
+        mode = self._selected_mode()
+        raw_url = self.query_one("#conn_url", Input).value.strip()
+        server_url = resolve_server_url(raw_url, mode)
         base_path = self.query_one("#conn_path", Input).value.strip()
         username = self.query_one("#conn_user", Input).value.strip().lower()
         country_val = self.query_one("#conn_country", Select).value
@@ -155,7 +259,12 @@ class ClientConnectScreen(BaseTUIScreen):
     def _refresh_preview(self) -> None:
         raw_url = self.query_one("#conn_url", Input).value.strip()
         if not raw_url:
-            self.query_one("#conn_preview", Label).update("Target: (ingresá URL/host)")
+            hint = (
+                "ingresá ID de ngrok"
+                if self._selected_mode() in ("ngrok_dev", "ngrok_app")
+                else "ingresá URL/host"
+            )
+            self.query_one("#conn_preview", Label).update(f"Target: ({hint})")
             return
         cfg, _ = self._build_config_from_form()
         self.query_one("#conn_preview", Label).update(
@@ -169,7 +278,10 @@ class ClientConnectScreen(BaseTUIScreen):
             super().on_input_changed(event)
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "conn_country":
+        if event.select.id == "conn_mode":
+            self._apply_mode_ui(self._selected_mode())
+            self._refresh_preview()
+        elif event.select.id == "conn_country":
             self._refresh_preview()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:

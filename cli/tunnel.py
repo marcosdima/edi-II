@@ -187,7 +187,7 @@ class NgrokTunnelManager:
                 pass
 
             api_url = _extract_ngrok_url_from_api(timeout=0.5)
-            if api_url:
+            if api_url and proc.poll() is None:
                 with self._lock:
                     self._public_url = api_url
                 return True, api_url, "Túnel ngrok activo."
